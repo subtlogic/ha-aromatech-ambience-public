@@ -145,21 +145,44 @@ class TestServices(unittest.IsolatedAsyncioTestCase):
             "config_entry_id": "device", "slot": 2, "start": "06:30", "end": "20:45",
             "days_mask": 62, "enabled": True, "intensity": 3})
         self.coordinator.async_set_schedule.assert_awaited_once_with(
-            slot=2, allow_append=True, enabled=True, intensity=3, day_bits=62,
+            slot=2, allow_append=False, enabled=True, intensity=3, day_bits=62,
             start_hour=6, start_minute=30, end_hour=20, end_minute=45)
         with self.assertRaises(vol.Invalid):
             await self.registry.call("set_schedule", {
                 "config_entry_id": "device", "slot": 1, "unknown": "00000000"})
 
+    async def test_level_five_is_accepted_without_changing_other_fields(self):
+        await self.registry.call("set_schedule", {
+            "config_entry_id": "device", "slot": 1, "intensity": 5})
+        self.coordinator.async_set_schedule.assert_awaited_once_with(
+            slot=1, allow_append=False, intensity=5)
+
     async def test_partial_edit_only_passes_named_fields(self):
         await self.registry.call("set_schedule", {
             "config_entry_id": "device", "slot": 1, "enabled": False})
         self.coordinator.async_set_schedule.assert_awaited_once_with(
-            slot=1, allow_append=True, enabled=False)
+            slot=1, allow_append=False, enabled=False)
 
     async def test_deletion_routes_one_based_slot(self):
         await self.registry.call("delete_schedule", {"config_entry_id": "device", "slot": 5})
         self.coordinator.async_delete_schedule.assert_awaited_once_with(5)
+
+    async def test_real_handlers_cannot_send_removed_schedule_payloads(self):
+        from test_coordinator import fake_coordinator, FIRST, SECOND, coordinator_module
+        for action, fields, slots in (
+            ("set_schedule", {"slot": 1, "start": "09:30"}, [FIRST]),
+            ("set_schedule", {"slot": 1, "intensity": 3}, [FIRST, SECOND]),
+            ("set_schedule", {"slot": 2, "start": "19:00", "end": "20:00",
+                              "enabled": True, "days_mask": 127, "intensity": 2}, [FIRST]),
+            ("delete_schedule", {"slot": 1}, [FIRST]),
+        ):
+            c = fake_coordinator([True], slots=slots, experimental=True)
+            self.hass.data[DOMAIN]["device"] = c
+            with self.subTest(action=action, fields=fields):
+                with self.assertRaises(coordinator_module.HomeAssistantError):
+                    await self.registry.call(action, {"config_entry_id": "device", **fields})
+                self.assertEqual(c.commands, [])
+                self.assertEqual(c.data.schedules, slots)
 
     async def test_checkpoint_routes_normalized_grams(self):
         await self.registry.call("record_bottle_weight", {
@@ -180,7 +203,7 @@ class TestServices(unittest.IsolatedAsyncioTestCase):
         for field, values in {
             "slot": [True, 1.2, "1", 0, 6],
             "days_mask": [False, 1.2, "1", -1, 128],
-            "intensity": [True, 2.2, "2", 0, 5],
+            "intensity": [True, 2.2, "2", 0, 6],
         }.items():
             for value in values:
                 with self.subTest(field=field, value=value):

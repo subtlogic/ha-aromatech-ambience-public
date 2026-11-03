@@ -99,13 +99,13 @@
         "title": "Settings",
         "data": {
           "scan_interval": "Heartbeat interval (seconds)",
-          "experimental_schedule_writes": "Experimental multi-slot, append and delete writes",
           "refill_notifications": "Enable persistent refill notifications",
           "refill_days": "Refill-soon threshold (days)",
           "low_oil_g": "Low-oil threshold (g)",
-          "depleted_oil_g": "Estimated-depleted threshold (g)"
+          "depleted_oil_g": "Estimated-depleted threshold (g)",
+          "app_light_compatibility": "AromaTech app light compatibility"
         },
-        "description": "Choose how often to poll the diffuser. Each poll briefly occupies a Bluetooth connection. Experimental schedule writes default to off and have not been validated on hardware; they are required for append, delete, or editing a list with multiple slots. Forecasts assume the recurring weekly schedule continues. Notifications default off and never stop the diffuser. Low-oil threshold must be greater than the depleted threshold."
+        "description": "Choose how often to poll the diffuser. Each poll briefly occupies a Bluetooth connection. App light compatibility defaults off. When enabled, light commands replace brightness or RGB channel value 14 with 15 to work around the app showing Off. Repairing stored colour may briefly select Custom before returning to the requested preset. Enabling this option alone does not change the light. Forecasts assume the recurring weekly schedule continues. Notifications default off and never stop the diffuser. Low-oil threshold must be greater than the depleted threshold."
       },
       "add_scent": {
         "title": "Add scent",
@@ -239,7 +239,7 @@
   "services": {
     "set_schedule": {
       "name": "Set schedule",
-      "description": "Edit an existing slot or append at the next position. Appending requires every field and experimental writes enabled. Multi-slot writes are hardware-unvalidated.",
+      "description": "Edit slot 1 only when the device has a single whole-hour timed schedule. Minute-level, multi-slot, append and Always on writes are unavailable.",
       "fields": {
         "config_entry_id": {
           "name": "Integration entry",
@@ -247,15 +247,15 @@
         },
         "slot": {
           "name": "Slot",
-          "description": "One-based schedule position, 1\u20135."
+          "description": "Existing slot 1; the device must contain exactly one schedule."
         },
         "start": {
           "name": "Start",
-          "description": "Local start time in HH:MM format."
+          "description": "Local start time in HH:00 format; whole hours only."
         },
         "end": {
           "name": "End",
-          "description": "Local end time in HH:MM format, later than start."
+          "description": "Local end time in HH:00 format, later than start; whole hours only."
         },
         "days_mask": {
           "name": "Days mask",
@@ -267,13 +267,13 @@
         },
         "intensity": {
           "name": "Intensity",
-          "description": "Schedule intensity, 1\u20134."
+          "description": "Schedule intensity, 1\u20135."
         }
       }
     },
     "delete_schedule": {
       "name": "Delete schedule",
-      "description": "Delete a slot and shift later slots down. Requires experimental writes; hardware-unvalidated.",
+      "description": "Unavailable pending hardware validation. This compatibility action returns an error without changing the device; use the AromaTech app.",
       "fields": {
         "config_entry_id": {
           "name": "Integration entry",

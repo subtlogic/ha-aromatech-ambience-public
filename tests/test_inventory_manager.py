@@ -418,7 +418,7 @@ class TestInventoryManager(unittest.IsolatedAsyncioTestCase):
         await self.populate(oil=100)
         start = self.now
         slots = ((255, 8, 0, 20, 0, 2),)
-        estimator = UsageEstimator('UTC', 605)
+        estimator = UsageEstimator(timezone.utc, 605)
         observation(estimator, start, schedules=slots)
         self.manager.accounting_provider = estimator.to_dict
 
@@ -451,7 +451,7 @@ class TestInventoryManager(unittest.IsolatedAsyncioTestCase):
         self.now += timedelta(minutes=10)
         restored = self.cls(object(), 'entry1')
         await restored.initialize()
-        model = UsageEstimator('UTC', 605)
+        model = UsageEstimator(timezone.utc, 605)
         model.restore(restored.accounting_snapshot)
         restored.accounting_provider = model.to_dict
         await settle(restored, model, self.now)
@@ -463,7 +463,7 @@ class TestInventoryManager(unittest.IsolatedAsyncioTestCase):
         self.store.async_load.return_value = deepcopy(self.saved)
         again = self.cls(object(), 'entry1')
         await again.initialize()
-        again_model = UsageEstimator('UTC', 605)
+        again_model = UsageEstimator(timezone.utc, 605)
         again_model.restore(again.accounting_snapshot)
         again.accounting_provider = again_model.to_dict
         await settle(again, again_model, self.now)

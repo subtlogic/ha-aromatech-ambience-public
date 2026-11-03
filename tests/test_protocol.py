@@ -1,4 +1,4 @@
-"""Regression contracts for Ambience schedule encoding and state decoding."""
+"""Exact vendor-frame contract for Ambience schedule writes."""
 
 import importlib.util
 from pathlib import Path
@@ -47,7 +47,7 @@ class ScheduleListTest(unittest.TestCase):
     a = protocol.Schedule(255, 6, 30, 8, 45, 2)
     b = protocol.Schedule(255, 18, 15, 20, 0, 3)
 
-    def test_exact_static_one_two_four_five_slot_frames(self):
+    def test_static_extended_frames_decode_but_cannot_be_written(self):
         fixtures = {
             1: ["2501ff0103e9af000f0101010101ff061e082d02", "250200000000"],
             2: ["2501ff0103e9af00190101010201ff061e082d02", "250200000000ff120f14000300000000"],
@@ -57,27 +57,30 @@ class ScheduleListTest(unittest.TestCase):
         slots = [self.a, self.b, self.a, self.b, self.a]
         for count, expected in fixtures.items():
             with self.subTest(count=count):
-                frames = protocol.encode_schedules(slots[:count])
-                self.assertEqual(frames, list(map(bytes.fromhex, expected)))
+                # Static app-derived fixtures exercise decoding, not hardware acceptance.
+                frames = list(map(bytes.fromhex, expected))
+                with self.assertRaises(ValueError):
+                    protocol.encode_schedules(slots[:count])
                 self.assertEqual(protocol.parse_schedules(report_payload(frames)), slots[:count])
 
-    def test_delete_all_and_empty_report(self):
-        frames = protocol.encode_schedules([])
-        self.assertEqual(frames, [bytes.fromhex("2501ff0103e9af000f0100000001000000000000"), bytes.fromhex("250200000000")])
+    def test_delete_all_refused_and_empty_reports_still_decode(self):
+        with self.assertRaises(ValueError):
+            protocol.encode_schedules([])
+        frames = [bytes.fromhex("2501ff0103e9af000f0100000001000000000000"), bytes.fromhex("250200000000")]
         for raw in (bytes.fromhex("0100000001"), report_payload(frames)):
             state = protocol.parse_batch(batch(protocol.CMD_POWER, raw))
             self.assertEqual(state.schedules, [])
             self.assertEqual(state.schedule_status, "complete")
             self.assertEqual(state.schedule_raw, raw)
 
-    def test_indexed_edit_preserves_minutes_other_slots_and_opaque_bytes(self):
+    def test_extended_parser_preserves_minutes_and_opaque_bytes_while_edits_refuse(self):
         first = protocol.Schedule(0xA5, 6, 37, 8, 37, 5, bytes.fromhex("2501ff42"))
         raw = bytes((1, 0, 3, 2, 1)) + first.to_bytes() + self.b.to_bytes()
-        edited = report_payload(protocol.schedule_from_raw(raw, slot=1, start_minute=37, intensity=4))
-        slots = protocol.parse_schedules(edited)
+        with self.assertRaises(ValueError):
+            protocol.schedule_from_raw(raw, slot=1, start_minute=37, intensity=4)
+        slots = protocol.parse_schedules(raw)
         self.assertEqual(slots[0], first)
-        self.assertEqual(slots[1], protocol.Schedule(255, 18, 37, 20, 0, 4))
-        self.assertEqual(edited[:5], bytes((1, 1, 1, 2, 1)))
+        self.assertEqual(slots[1], self.b)
         self.assertEqual(protocol.Schedule.from_bytes(first.to_bytes()), first)
 
     def test_invalid_payloads_never_become_write_bases(self):

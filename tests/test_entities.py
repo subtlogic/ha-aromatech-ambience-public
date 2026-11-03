@@ -45,6 +45,8 @@ class EntityTests(unittest.TestCase):
                 SensorDeviceClass=types.SimpleNamespace(DURATION="duration", WEIGHT="weight"),
                 SensorStateClass=types.SimpleNamespace(TOTAL_INCREASING="total_increasing", MEASUREMENT="measurement")),
             "homeassistant.components.time": mod("time", TimeEntity=type("Time", (), {})),
+            "homeassistant.components.number": mod("number", NumberEntity=type("Number", (), {}),
+                NumberMode=types.SimpleNamespace(SLIDER="slider")),
             "homeassistant.components.button": mod("button", ButtonEntity=type("Button", (), {})),
             "homeassistant.components.switch": mod("switch", SwitchEntity=type("Switch", (), {})),
             "homeassistant.config_entries": mod("config_entries", ConfigEntry=object),
@@ -57,7 +59,7 @@ class EntityTests(unittest.TestCase):
         self.registry = patch.dict(sys.modules, modules)
         self.registry.start()
         self.addCleanup(self.registry.stop)
-        for name in ("protocol", "inventory", "sensor", "time", "switch", "button"):
+        for name in ("protocol", "inventory", "sensor", "time", "switch", "button", "number"):
             spec = importlib.util.spec_from_file_location(f"{package}.{name}", ROOT / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = loaded
@@ -69,6 +71,12 @@ class EntityTests(unittest.TestCase):
             self.calls.append(kwargs)
 
         self.coordinator = types.SimpleNamespace(data=self.protocol.State(), async_set_schedule=save)
+
+    def test_intensity_slider_exposes_five_and_sends_only_intensity(self):
+        entity = self.number.AmbienceIntensity(self.coordinator)
+        self.assertEqual(entity._attr_native_max_value, 5)
+        asyncio.run(entity.async_set_native_value(5))
+        self.assertEqual(self.calls, [{"intensity": 5}])
 
     def test_technical_sensors_are_optional_diagnostics_without_new_ids(self):
         optional = [self.sensor.AmbienceTiming(self.coordinator, "spray", 0),
@@ -150,14 +158,18 @@ class EntityTests(unittest.TestCase):
             asyncio.run(self.button.async_setup_entry(hass, entry, added.extend))
             self.assertEqual(len(removed), 1)
 
-    def test_minutes_roundtrip_and_unique_id_preserved(self):
+    def test_minutes_display_and_unique_id_preserved_but_only_whole_hours_written(self):
         self.coordinator.data.start_hour = 8
         self.coordinator.data.start_minute = 37
         entity = self.time.AmbienceScheduleTime(self.coordinator, "start")
         self.assertEqual(entity.key, "schedule_start")
         self.assertEqual(entity.native_value, time(8, 37))
-        asyncio.run(entity.async_set_value(time(9, 42)))
-        self.assertEqual(self.calls, [{"start_hour": 9, "start_minute": 42}])
+        for value in (time(9, 42), time(9, 0, 1), time(9, 0, 0, 1)):
+            with self.assertRaisesRegex(Exception, "whole-hour"):
+                asyncio.run(entity.async_set_value(value))
+        self.assertEqual(self.calls, [])
+        asyncio.run(entity.async_set_value(time(9)))
+        self.assertEqual(self.calls, [{"start_hour": 9, "start_minute": 0}])
 
     def test_day_and_enable_send_intent_without_cached_mask(self):
         self.coordinator.data.days_mask = 0xff

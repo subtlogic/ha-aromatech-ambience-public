@@ -7,9 +7,8 @@ fresh BLE observations; they are not exact physical spray timestamps.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import math
-from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 _FIELDS = ("days_mask", "start_hour", "start_minute", "end_hour", "end_minute", "intensity")
@@ -84,9 +83,8 @@ def _inputs(power, schedules, presets):
 class UsageEstimator:
     """Continuous elapsed-time estimates, independently confirmed by Bluetooth."""
 
-    def __init__(self, time_zone: str, max_gap_seconds: float):
-        self.time_zone = time_zone
-        self._zone = ZoneInfo(time_zone)
+    def __init__(self, time_zone: tzinfo, max_gap_seconds: float):
+        self._zone = time_zone
         self.max_gap_seconds = _number(max_gap_seconds, positive=True)
         self.expected_sprays = 0.0
         self.active_seconds = 0.0
@@ -217,7 +215,7 @@ class UsageEstimator:
         self._uncertain = True
 
     def _amount(self, start, end, values):
-        calculator = UsageEstimator(self.time_zone, self.max_gap_seconds)
+        calculator = UsageEstimator(self._zone, self.max_gap_seconds)
         if values is not None and end > start:
             calculator._integrate(start, end, values)
         return calculator.expected_sprays, calculator.active_seconds

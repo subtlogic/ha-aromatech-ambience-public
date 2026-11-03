@@ -1,4 +1,4 @@
-"""Ambience BLE encoding and state decoding. Extended writes remain experimental."""
+"""Ambience BLE encoding and state decoding. Schedule writes are limited to one whole-hour timed slot."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -110,26 +110,24 @@ def sync_time(now: datetime) -> list[bytes]:
                                   now.isoweekday(), now.hour, now.minute, now.second)))
 
 
-def encode_schedules(schedules: list[Schedule]) -> list[bytes]:
-    """Encode the statically derived app list format, not hardware validated.
+def validate_schedule_write(schedules: list[Schedule]) -> None:
+    """Reject unverified write shapes, including unchanged fields in a rewrite."""
+    if len(schedules) != 1:
+        raise ValueError("Only one existing schedule can be written; use the AromaTech app")
+    slot = schedules[0]
+    if not isinstance(slot, Schedule):
+        raise ValueError("Every schedule must be a Schedule")
+    if slot.start_minute != 0 or slot.end_minute != 0:
+        raise ValueError("Minute-level schedule writes are unavailable; use whole-hour times in the AromaTech app first")
+    if slot.start_hour == slot.end_hour:
+        raise ValueError("Equal-start/end schedule writes are unavailable; use a timed schedule in the AromaTech app")
 
-    Four/five-slot app normalization emits an extra empty terminal fragment.
-    Retain that shape, but never clone its destructive handling of literal 0x25
-    in minutes/masks/opaque data. Empty-list deletion has a padded special shape.
-    """
-    if len(schedules) > 5:
-        raise ValueError("at most five schedule slots are supported")
-    if any(not isinstance(slot, Schedule) for slot in schedules):
-        raise ValueError("every schedule must be a Schedule")
-    count = len(schedules)
-    if count:
-        payload = bytes((1, 1, 1, count, 1)) + b"".join(s.to_bytes() for s in schedules)
-    else:
-        payload = bytes((1, 0, 0, 0, 1)) + bytes(10)
-    packets = encode(CMD_POWER, payload)
-    if count in (4, 5):
-        packets.append(bytes((START_CMD, len(packets) + 1)))
-    return packets
+
+def encode_schedules(schedules: list[Schedule]) -> list[bytes]:
+    """Encode only the retained single-slot whole-hour timed write shape."""
+    validate_schedule_write(schedules)
+    payload = bytes((1, 1, 1, 1, 1)) + schedules[0].to_bytes()
+    return encode(CMD_POWER, payload)
 
 
 def schedule_from_raw(raw: bytes, *, slot: int = 0,
@@ -141,6 +139,7 @@ def schedule_from_raw(raw: bytes, *, slot: int = 0,
                       intensity: int | None = None) -> list[bytes]:
     """Edit an existing zero-based slot using a complete report as the write base."""
     schedules = parse_schedules(raw)
+    validate_schedule_write(schedules)
     _integer_range("slot", slot, 0, len(schedules) - 1)
     updates = {key: value for key, value in (
         ("days_mask", days_mask), ("start_hour", start_hour),

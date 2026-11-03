@@ -11,9 +11,11 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.util import dt as dt_util
 
-from .const import CONF_EXPERIMENTAL_SCHEDULE_WRITES, CONF_SCAN_INTERVAL, DOMAIN, SCAN_INTERVAL_SECONDS
+from .const import CONF_SCAN_INTERVAL, DOMAIN, SCAN_INTERVAL_SECONDS
 from .coordinator import AmbienceCoordinator
 from .services import async_setup_services
 
@@ -35,12 +37,15 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    # HA has already loaded and cached its configured timezone during startup.
+    zone = dt_util.get_time_zone(hass.config.time_zone)
+    if zone is None:
+        raise ConfigEntryError("The configured Home Assistant timezone is invalid")
     coordinator = AmbienceCoordinator(
         hass,
         entry.data[CONF_ADDRESS],
         entry.options.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL_SECONDS),
-        time_zone=hass.config.time_zone,
-        experimental_schedule_writes=entry.options.get(CONF_EXPERIMENTAL_SCHEDULE_WRITES, False),
+        time_zone=zone,
         options=dict(entry.options),
     )
     await coordinator.async_initialize_storage(entry.entry_id)
@@ -76,8 +81,7 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if coordinator is None:
         return
     previous = coordinator.options
-    defaults = {CONF_SCAN_INTERVAL: SCAN_INTERVAL_SECONDS,
-                CONF_EXPERIMENTAL_SCHEDULE_WRITES: False}
+    defaults = {CONF_SCAN_INTERVAL: SCAN_INTERVAL_SECONDS}
     if any(previous.get(key, default) != entry.options.get(key, default)
            for key, default in defaults.items()):
         await hass.config_entries.async_reload(entry.entry_id)

@@ -179,8 +179,18 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "create_entry")
         self.assertEqual(result["data"]["kept_option"], 42)
         self.assertTrue(result["data"]["refill_notifications"])
-        self.assertFalse(result["data"]["experimental_schedule_writes"])
+        self.assertNotIn("experimental_schedule_writes", result["data"])
         self.assertEqual(result["data"]["refill_days"], 7)
+        self.assertFalse(result["data"]["app_light_compatibility"])
+
+    async def test_app_light_compatibility_is_explicit_and_persisted(self):
+        result = await self.flow.async_step_settings({"app_light_compatibility": True})
+        self.assertTrue(result["data"]["app_light_compatibility"])
+        self.flow.config_entry.options = result["data"]
+        result = await self.flow.async_step_settings({})
+        self.assertTrue(result["data"]["app_light_compatibility"])
+        result = await self.flow.async_step_settings({"app_light_compatibility": False})
+        self.assertFalse(result["data"]["app_light_compatibility"])
 
     async def test_validation_and_persistence_errors_stay_on_form(self):
         for error in (ValueError("Referenced scent cannot be deleted"), FormError("Could not persist inventory")):

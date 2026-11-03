@@ -10,11 +10,11 @@ set_schedule:
       selector:
         number:
           min: 1
-          max: 5
+          max: 1
           step: 1
           mode: box
     start:
-      example: "08:30"
+      example: "08:00"
       selector:
         text:
     end:
@@ -35,7 +35,7 @@ set_schedule:
       selector:
         number:
           min: 1
-          max: 4
+          max: 5
           step: 1
           mode: box
 delete_schedule:

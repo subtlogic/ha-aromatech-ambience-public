@@ -1,7 +1,7 @@
 """Schedule start and end times for the AromaTech Ambience.
 
 The app treats each time as separate hour and minute bytes. Preserve both
-when displaying and editing the first slot; retain every other schedule.
+when displaying the first slot. Writes accept only a single whole-hour schedule.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from datetime import time as dt_time
 from homeassistant.components.time import TimeEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -60,6 +61,8 @@ class AmbienceScheduleTime(AmbienceEntity, TimeEntity):
         return dt_time(hour=hour, minute=minute)
 
     async def async_set_value(self, value: dt_time) -> None:
+        if value.minute or value.second or value.microsecond:
+            raise HomeAssistantError("Only whole-hour schedule writes are supported")
         if self._which == "start":
             await self.coordinator.async_set_schedule(start_hour=value.hour, start_minute=value.minute)
         else:

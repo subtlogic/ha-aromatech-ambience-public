@@ -6,10 +6,15 @@ renamed it, adjust the IDs to match.
 
 ## What the integration gives you
 
-The device page after setup: scenting, intensity, sound, the light, and the
-full schedule, plus a diagnostics download for bug reports.
+The device page provides scenting, intensity, sound, light and basic schedule
+controls, plus a diagnostics download for bug reports.
 
 ![Device page](images/device-page.png)
+
+Earlier device-page screenshot for orientation. The numbered Mon–Sun switches
+represent weekdays of the first schedule, not seven schedule slots. In 0.6.4,
+intensity supports 1–5 and schedule writes require one existing whole-hour timed
+slot. The native time picker may display minutes, but nonzero minutes are rejected.
 
 ## A dashboard card
 
@@ -29,20 +34,30 @@ contextual guidance. The core-card example above is still available.
 
 <img src="images/dashboard-popup.png" alt="Current AromaTech Bubble popup with oil estimate, days remaining and connection health" width="360">
 
-Current 0.6.1 dashboard example, shown with illustrative scent and oil values.
+Illustrative dashboard screenshot from 0.6.2, with example scent and oil values.
+It shows the existing layout, not a new 0.6.4 capture; use the YAML shipped with
+0.6.4 for the updated controls and 1–5 intensity range.
 
-The current example requires **integration 0.6.1 or later**, plus Card-mod for
-grey saved-schedule styling and
+These release examples target **integration 0.6.4**, plus Card-mod and
 [Bubble Card](https://github.com/Clooos/Bubble-Card) installed as a dashboard
 resource. The example was checked with Bubble Card 3.4.0. The optional management
 form uses the included local module; it does not replace the Bubble summaries.
 These example files are included starting with the **0.6.0b2** tag and its
 separate dashboard-examples ZIP. The archived b2 example still works with b1.
-The b4 example adds the Always on switch: On saves and suspends timed schedules;
-Off restores them. While active, the saved days/times are visible as grey read-only
-rows. Enable Experimental schedule writes before first use. Scenting remains the
-separate master power switch. The recovery action appears only after an unfinished
-mode transition; it requests restoration without changing master power.
+The 0.6.4 example omits Always on and restore buttons because these writes are
+unavailable pending hardware validation. Existing schedules and backups are retained.
+Use the AromaTech app to manage unsupported schedules. Scenting remains the master
+power switch. Previously installed dashboard YAML must be updated separately.
+
+### Updating to 0.6.4
+
+Replace your existing example YAML with this release's version, preserving your
+entity mappings and popup hashes. Updating the integration through HACS does not
+update dashboard YAML. Remove old Always on/restore buttons and revise automations
+that use unsupported schedule writes; those actions now return explanatory errors.
+The intensity control reads its 1–5 range from the integration. Light compatibility
+is configured in the integration's **Configure → Settings**, not in the dashboard;
+it is optional and off by default. No brightness gamma correction is applied.
 
 ### Install the example
 
@@ -78,7 +93,7 @@ Mapping checklist (some installations include an area prefix):
 | `bottle_refill_status` | Bottle refill status sensor |
 | `estimated_days_remaining` | Estimated days remaining sensor |
 | `bluetooth_health` | Bluetooth health sensor (continuous-counter update) |
-| `always_on` | Experimental Always on switch |
+| `always_on` | Optional legacy Always on state; no write support |
 | `sound`, `light`, `schedule_enabled`, `schedule_from`, `schedule_to`, `schedule` | Existing corresponding device entities |
 
 ### Using the popups
@@ -108,10 +123,10 @@ or density. Empty-bottle weight is optional until you choose actual weighing.
 Custom rate and measured-weight paths remain available. Existing learned/custom
 rates are preserved. See [calibration and units](../docs/BOTTLES.md#rates-and-weighing).
 
-Schedule controls here edit **only the first slot**, preserving other slots.
-The integration can read up to five slots; extended writes remain experimental
-and require the integration option. This example does not implement a multi-slot
-editor or enable experimental writes. Firmware checking is not included.
+Schedule controls require **one existing whole-hour timed slot**. The integration
+can read up to five slots, but minute-level, multi-slot, append/delete and Always on
+writes are unavailable. Intensity changes also rewrite the schedule and follow
+the same restrictions. Firmware checking is not included.
 
 For a setup without the management module, remove the management popup and its
 navigation buttons and manage inventory through the integration's **Configure**

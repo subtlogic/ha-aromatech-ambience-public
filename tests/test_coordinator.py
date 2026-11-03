@@ -41,7 +41,7 @@ module("homeassistant.helpers.update_coordinator", DataUpdateCoordinator=DataUpd
 module("homeassistant.util", dt=types.SimpleNamespace(now=datetime.now, utcnow=lambda: datetime.now(timezone.utc)))
 module("aromatech_ambience", __path__=[str(ROOT)])
 module("aromatech_ambience.const", DISCONNECT_DELAY=20, REPLY_TIMEOUT=5,
-       SCAN_INTERVAL_SECONDS=300)
+       SCAN_INTERVAL_SECONDS=300, CONF_APP_LIGHT_COMPATIBILITY="app_light_compatibility")
 
 spec = importlib.util.spec_from_file_location("aromatech_ambience.protocol", ROOT / "protocol.py")
 protocol = importlib.util.module_from_spec(spec)
@@ -88,6 +88,7 @@ def fake_coordinator(outcomes=(), *, slots=None, experimental=False, refresh_suc
     coordinator.data = complete_state([FIRST] if slots is None else slots)
     coordinator.experimental_schedule_writes = experimental
     coordinator._schedule_edit_lock = asyncio.Lock()
+    coordinator._light_command_lock = asyncio.Lock()
     coordinator._lock = asyncio.Lock()
     coordinator.last_update_success = True
     coordinator.options = {}
@@ -124,7 +125,178 @@ def fake_coordinator(outcomes=(), *, slots=None, experimental=False, refresh_suc
     return coordinator
 
 
+class LightCompatibilityTest(unittest.IsolatedAsyncioTestCase):
+    def make_coordinator(self, *, enabled=True, rgb=(255, 137, 14), brightness=14):
+        c = coordinator_module.AmbienceCoordinator.__new__(coordinator_module.AmbienceCoordinator)
+        c.data = protocol.State(light_mode=1, rgb=rgb, brightness=brightness)
+        c.options = {"app_light_compatibility": enabled}
+        c._light_command_lock = asyncio.Lock()
+        c.last_update_success = True
+        c.async_refresh = AsyncMock()
+        c.async_set_updated_data = lambda value: setattr(c, "data", value)
+        c.commands = []
+
+        async def exchange(frames, *, handshake, affects_usage):
+            self.assertFalse(handshake)
+            self.assertFalse(affects_usage)
+            if c.data.rgb is None:
+                return protocol.State()
+            report = protocol.State()
+            protocol._apply(report, protocol.CMD_LIGHT,
+                            bytes((4, *c.data.rgb, c.data.brightness, c.data.light_mode)))
+            return report
+        c._exchange = exchange
+
+        async def command(frames, *, affects_usage=True):
+            self.assertFalse(affects_usage)
+            payload = frames[0][9:]
+            c.commands.append(tuple(payload))
+            report = protocol.State()
+            protocol._apply(report, protocol.CMD_LIGHT, payload)
+            c.data = report
+            return report
+
+        c._command = command
+        return c
+
+    async def test_disabled_preserves_exact_values_and_single_write(self):
+        c = self.make_coordinator(enabled=False)
+        await c.async_set_light(1)
+        self.assertEqual(c.commands, [(4, 255, 137, 14, 14, 1)])
+        c.options = {}
+        await c.async_set_light(4, rgb=(14, 14, 14), brightness=14)
+        self.assertEqual(c.commands[-1], (4, 14, 14, 14, 14, 4))
+
+    async def test_custom_normalizes_all_channels_and_brightness_boundaries(self):
+        for value, expected in ((13, 13), (14, 15), (15, 15)):
+            c = self.make_coordinator()
+            await c.async_set_light(4, rgb=(14, 14, 14), brightness=value)
+            self.assertEqual(c.commands, [(4, 15, 15, 15, expected, 4)])
+            self.assertEqual(c.data.rgb, (15, 15, 15))
+            self.assertEqual(c.data.brightness, expected)
+
+    async def test_all_presets_repair_stored_rgb_before_selecting_preset(self):
+        for mode in (1, 2, 3):
+            c = self.make_coordinator()
+            await c.async_set_light(mode, rgb=(0, 0, 0), brightness=50)
+            self.assertEqual(c.commands, [(4, 255, 137, 15, 50, 4), (4, 255, 137, 15, 50, mode)])
+            self.assertEqual(c.data.light_mode, mode)
+
+    async def test_safe_preset_and_off_never_temporarily_select_custom(self):
+        c = self.make_coordinator(rgb=(255, 137, 15), brightness=50)
+        await c.async_set_light(2)
+        self.assertEqual(c.commands, [(4, 255, 137, 15, 50, 2)])
+        c = self.make_coordinator()
+        await c.async_set_light(0)
+        self.assertEqual(c.commands, [(4, 255, 137, 15, 15, 0)])
+
+    async def test_unconfirmed_correction_attempts_preset_and_reports_error(self):
+        c = self.make_coordinator()
+        original = c._command
+        async def command(frames, **kwargs):
+            report = await original(frames, **kwargs)
+            # Cache matches, but it is not a command-local confirmation.
+            return None if report.light_mode == 4 else report
+        c._command = command
+        with self.assertRaisesRegex(Exception, "did not confirm the app-compatible"):
+            await c.async_set_light(1)
+        self.assertEqual([row[-1] for row in c.commands], [4, 1])
+
+    async def test_failed_correction_still_attempts_requested_preset(self):
+        c = self.make_coordinator()
+        original = c._command
+        async def command(frames, **kwargs):
+            report = await original(frames, **kwargs)
+            if report.light_mode == 4:
+                raise RuntimeError("write failed")
+            return report
+        c._command = command
+        with self.assertRaisesRegex(RuntimeError, "write failed"):
+            await c.async_set_light(2)
+        self.assertEqual([row[-1] for row in c.commands], [4, 2])
+
+    async def test_unconfirmed_final_preset_does_not_claim_success(self):
+        c = self.make_coordinator()
+        original = c._command
+        async def command(frames, **kwargs):
+            report = await original(frames, **kwargs)
+            return report if report.light_mode == 4 else None
+        c._command = command
+        with self.assertRaisesRegex(Exception, "requested light preset"):
+            await c.async_set_light(3)
+
+    async def test_unknown_colour_refuses_preset_repair_but_allows_off(self):
+        c = self.make_coordinator(rgb=None)
+        with self.assertRaisesRegex(Exception, "fresh light report"):
+            await c.async_set_light(1)
+        self.assertEqual(c.commands, [])
+        await c.async_set_light(0)
+        self.assertEqual(len(c.commands), 1)
+
+    async def test_fresh_report_rechecks_rgb_changed_by_vendor_app(self):
+        c = self.make_coordinator(rgb=(255, 137, 15), brightness=50)
+        async def exchange(*args, **kwargs):
+            report = protocol.State()
+            protocol._apply(report, protocol.CMD_LIGHT, bytes((4, 255, 137, 14, 50, 1)))
+            return report
+        c._exchange = exchange
+        await c.async_set_light(2)
+        self.assertEqual(c.commands, [(4, 255, 137, 15, 50, 4), (4, 255, 137, 15, 50, 2)])
+
+    async def test_schedule_only_fresh_report_cannot_reuse_cached_light(self):
+        c = self.make_coordinator()
+        c.data.raw[protocol.CMD_LIGHT] = bytes((4, 255, 137, 14, 14, 1))
+        c._exchange = AsyncMock(return_value=complete_state([FIRST]))
+        with self.assertRaisesRegex(Exception, "fresh light report"):
+            await c.async_set_light(1)
+        self.assertEqual(c.commands, [])
+
+    async def test_concurrent_off_cannot_interleave_repair(self):
+        c = self.make_coordinator()
+        original = c._command
+        async def command(frames, **kwargs):
+            await asyncio.sleep(0)
+            return await original(frames, **kwargs)
+        c._command = command
+        await asyncio.gather(c.async_set_light(1), c.async_set_light(0))
+        self.assertEqual([row[-1] for row in c.commands], [4, 1, 0])
+
+
 class ScheduleReadbackTest(unittest.TestCase):
+    def test_minute_and_equal_endpoint_sources_cannot_be_rewritten(self):
+        from dataclasses import replace
+        for original in (replace(FIRST, start_minute=37), replace(FIRST, end_minute=30),
+                         replace(FIRST, end_hour=8)):
+            for changes in ({"intensity": 3}, {"enabled": False},
+                            {"day_bit": 1, "day_on": False}, {"start_hour": 9, "start_minute": 0}):
+                with self.subTest(original=original, changes=changes):
+                    c = fake_coordinator([True], slots=[original], experimental=True)
+                    with self.assertRaises(Exception):
+                        asyncio.run(c.async_set_schedule(**changes))
+                    self.assertEqual(c.commands, [])
+
+    def test_minute_targets_are_rejected_without_normalizing(self):
+        for changes in ({"start_minute": 1}, {"end_minute": 59}):
+            c = fake_coordinator([True], experimental=True)
+            with self.assertRaisesRegex(Exception, "Minute-level"):
+                asyncio.run(c.async_set_schedule(**changes))
+            self.assertEqual(c.commands, [])
+
+    def test_fresh_handshake_and_retry_recheck_the_entire_list(self):
+        from dataclasses import replace
+        for on_retry in (False, True):
+            c = fake_coordinator()
+            async def exchange(_frames=None, *, build=None):
+                if not on_retry or c.commands:
+                    c.data = complete_state([replace(FIRST, end_minute=30)])
+                frames = build(c.data)
+                c.commands.append(frames)
+                return protocol.State(schedule_status="partial")
+            c._exchange = exchange
+            with self.assertRaisesRegex(Exception, "Minute-level"):
+                asyncio.run(c.async_set_schedule(intensity=3))
+            self.assertEqual(len(c.commands), int(on_retry))
+
     def test_light_off_reply_updates_mode_before_bare_on(self):
         coordinator = coordinator_module.AmbienceCoordinator.__new__(coordinator_module.AmbienceCoordinator)
         coordinator.data = protocol.State(light_mode=4, rgb=(255, 137, 14), brightness=30)
@@ -169,7 +341,7 @@ class ScheduleReadbackTest(unittest.TestCase):
         self.assertEqual(coordinator.data.intensity, 2)
         self.assertEqual(len(coordinator.commands), 3)
 
-    def test_experimental_gate_blocks_multi_slot_append_and_delete_before_write(self):
+    def test_removed_operations_are_blocked_before_write(self):
         for operation in ("multi", "append", "delete"):
             coordinator = fake_coordinator(slots=[FIRST, SECOND] if operation == "multi" else [FIRST])
             async def edit():
@@ -180,7 +352,7 @@ class ScheduleReadbackTest(unittest.TestCase):
                                                         start_hour=19, start_minute=0, end_hour=20, end_minute=0, intensity=2)
                 else:
                     await coordinator.async_set_schedule(slot=2, intensity=4)
-            with self.subTest(operation=operation), self.assertRaisesRegex(Exception, "experimental"):
+            with self.subTest(operation=operation), self.assertRaises(Exception):
                 asyncio.run(edit())
             self.assertEqual(coordinator.commands, [])
 
@@ -202,39 +374,41 @@ class ScheduleReadbackTest(unittest.TestCase):
         self.assertIsNone(merged.days_mask)
         self.assertTrue(coordinator_module._carries_state(merged))
 
-    def test_indexed_edit_preserves_untouched_slot_and_unknown_bytes(self):
+    def test_rejected_multislot_edit_preserves_all_fields(self):
         coordinator = fake_coordinator([True], slots=[FIRST, SECOND], experimental=True)
-        asyncio.run(coordinator.async_set_schedule(slot=2, intensity=4))
-        self.assertEqual(coordinator.data.schedules[0], FIRST)
-        updated = coordinator.data.schedules[1]
-        self.assertEqual((updated.start_minute, updated.end_minute, updated.unknown), (37, 45, SECOND.unknown))
-        self.assertEqual(updated.intensity, 4)
+        with self.assertRaises(Exception):
+            asyncio.run(coordinator.async_set_schedule(slot=2, intensity=4))
+        self.assertEqual(coordinator.data.schedules, [FIRST, SECOND])
+        self.assertEqual(coordinator.commands, [])
 
-    def test_delete_retry_does_not_delete_next_slot(self):
+    def test_delete_refused_without_polling_or_retry(self):
         coordinator = fake_coordinator([True, True], slots=[FIRST, SECOND], experimental=True,
                                        refresh_success=[True, False, True])
-        asyncio.run(coordinator.async_delete_schedule(1))
-        self.assertEqual(coordinator.data.schedules, [SECOND])
-        self.assertEqual(len(coordinator.commands), 2)
-        self.assertEqual(coordinator.commands[0], coordinator.commands[1])
+        with self.assertRaisesRegex(Exception, "deletion is unavailable"):
+            asyncio.run(coordinator.async_delete_schedule(1))
+        self.assertEqual(coordinator.data.schedules, [FIRST, SECOND])
+        self.assertEqual(coordinator.commands, [])
+        self.assertEqual(coordinator.direct_polls, 0)
 
-    def test_delete_last_slot_confirms_empty_list(self):
+    def test_delete_last_slot_is_also_refused(self):
         coordinator = fake_coordinator([True], experimental=True)
-        asyncio.run(coordinator.async_delete_schedule(1))
-        self.assertEqual(coordinator.data.schedules, [])
-        self.assertIsNone(coordinator.data.intensity)
+        with self.assertRaisesRegex(Exception, "deletion is unavailable"):
+            asyncio.run(coordinator.async_delete_schedule(1))
+        self.assertEqual(coordinator.data.schedules, [FIRST])
+        self.assertEqual(coordinator.commands, [])
 
-    def test_append_requires_all_fields_and_next_index(self):
+    def test_append_refused_even_with_full_fields_and_legacy_option(self):
         coordinator = fake_coordinator([True], slots=[], experimental=True)
-        with self.assertRaisesRegex(Exception, "requires days"):
+        with self.assertRaisesRegex(Exception, "append/delete"):
             asyncio.run(coordinator.async_set_schedule(slot=1, allow_append=True, intensity=2))
         self.assertEqual(coordinator.commands, [])
-        asyncio.run(coordinator.async_set_schedule(slot=1, allow_append=True, enabled=True, day_bits=127,
-                                                  start_hour=6, start_minute=30, end_hour=8, end_minute=45, intensity=2))
-        self.assertEqual(coordinator.data.schedules, [protocol.Schedule(255, 6, 30, 8, 45, 2)])
-        with self.assertRaisesRegex(Exception, "next slot"):
+        with self.assertRaisesRegex(Exception, "append/delete"):
+            asyncio.run(coordinator.async_set_schedule(slot=1, allow_append=True, enabled=True, day_bits=127,
+                                                      start_hour=6, start_minute=0, end_hour=8, end_minute=0, intensity=2))
+        self.assertEqual(coordinator.data.schedules, [])
+        with self.assertRaisesRegex(Exception, "append/delete"):
             asyncio.run(coordinator.async_set_schedule(slot=3, allow_append=True, intensity=2))
-        self.assertEqual(len(coordinator.commands), 1)
+        self.assertEqual(len(coordinator.commands), 0)
 
     def test_close_saves_estimates_even_when_disconnect_fails(self):
         coordinator = fake_coordinator()
@@ -283,7 +457,7 @@ class ScheduleReadbackTest(unittest.TestCase):
         coordinator._last_observation_at = None
         recorded = []
         stamp = datetime(2026, 10, 27, 20, tzinfo=timezone.utc)
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         coordinator.estimates.record_weight = lambda *args: recorded.append(args)
         original_refresh = coordinator.async_refresh
 
@@ -324,17 +498,24 @@ class ScheduleReadbackTest(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertIsNone(getattr(merged, field))
 
-    def test_new_level_five_is_rejected_but_existing_five_is_preserved(self):
+    def test_level_five_write_preserves_other_fields_and_survives_later_edits(self):
         coordinator = fake_coordinator([True])
-        with self.assertRaisesRegex(Exception, "1–4"):
-            asyncio.run(coordinator.async_set_schedule(intensity=5))
-        self.assertEqual(coordinator.commands, [])
+        asyncio.run(coordinator.async_set_schedule(intensity=5))
+        self.assertEqual(coordinator.data.schedules[0],
+                         coordinator_module.replace(FIRST, intensity=5))
         existing = protocol.Schedule(255, 8, 0, 18, 0, 5)
         coordinator = fake_coordinator([True], slots=[existing])
-        asyncio.run(coordinator.async_set_schedule(start_minute=37))
+        asyncio.run(coordinator.async_set_schedule(start_hour=9))
         self.assertEqual(coordinator.data.schedules[0].intensity, 5)
 
-    def test_overlap_and_overnight_rejected_but_touching_or_disjoint_days_allowed(self):
+    def test_invalid_intensity_never_writes(self):
+        for value in (0, 6, True, 2.5, "5"):
+            c = fake_coordinator([True])
+            with self.assertRaisesRegex(Exception, "integer from 1 to 5"):
+                asyncio.run(c.async_set_schedule(intensity=value))
+            self.assertEqual(c.commands, [])
+
+    def test_multislot_refused_regardless_of_overlap_or_day_mask(self):
         for slot, accepted in (
             (protocol.Schedule(255, 17, 30, 20, 0, 2), False),
             (protocol.Schedule(255, 18, 0, 20, 0, 2), True),
@@ -348,13 +529,9 @@ class ScheduleReadbackTest(unittest.TestCase):
                 await coordinator.async_set_schedule(slot=2, days_mask=slot.days_mask, start_hour=slot.start_hour,
                                                     start_minute=slot.start_minute, end_hour=slot.end_hour, end_minute=slot.end_minute)
             with self.subTest(slot=slot):
-                if accepted:
+                with self.assertRaises(Exception):
                     asyncio.run(edit())
-                    self.assertEqual(len(coordinator.commands), 1)
-                else:
-                    with self.assertRaises(Exception):
-                        asyncio.run(edit())
-                    self.assertEqual(coordinator.commands, [])
+                self.assertEqual(coordinator.commands, [])
 
     def test_notify_retains_continuation_after_partial_first_fragment(self):
         coordinator = fake_coordinator()
@@ -375,6 +552,11 @@ class ScheduleReadbackTest(unittest.TestCase):
         for slots in ([overnight], [FIRST, overlapping]):
             with self.subTest(slots=slots):
                 coordinator = fake_coordinator([True], slots=slots, experimental=True)
+                if len(slots) > 1:
+                    with self.assertRaises(Exception):
+                        asyncio.run(coordinator.async_set_schedule(intensity=4))
+                    self.assertEqual(coordinator.commands, [])
+                    continue
                 asyncio.run(coordinator.async_set_schedule(slot=len(slots), intensity=4))
                 updated = coordinator.data.schedules[-1]
                 self.assertEqual((updated.start_hour, updated.end_hour), (slots[-1].start_hour, slots[-1].end_hour))
@@ -395,7 +577,7 @@ class ScheduleReadbackTest(unittest.TestCase):
             asyncio.run(coordinator.async_set_schedule(start_hour=22, end_hour=6))
         self.assertEqual(coordinator.commands, [])
         coordinator = fake_coordinator([True], slots=[], experimental=True)
-        with self.assertRaisesRegex(Exception, "end after start"):
+        with self.assertRaisesRegex(Exception, "append/delete"):
             asyncio.run(coordinator.async_set_schedule(slot=1, allow_append=True, enabled=False, day_bits=127,
                                                       start_hour=22, start_minute=0, end_hour=6, end_minute=0, intensity=2))
         self.assertEqual(coordinator.commands, [])
@@ -407,7 +589,7 @@ class CoordinatorStorageTest(unittest.TestCase):
             coordinator = fake_coordinator()
             coordinator._exchange = types.MethodType(coordinator_module.AmbienceCoordinator._exchange, coordinator)
             coordinator._store = None
-            coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+            coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
             start = datetime(2026, 10, 28, 12, tzinfo=timezone.utc)
             inputs = dict(power=True, schedules=[FIRST], presets=((5, 300), (10, 240)))
             coordinator.estimates.observe(start, **inputs)
@@ -456,7 +638,7 @@ class CoordinatorStorageTest(unittest.TestCase):
         storage.Store = Store
         coordinator = fake_coordinator()
         coordinator.hass = object()
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         fresh = coordinator.estimates.to_dict()
         with patch.dict(sys.modules, {"homeassistant.helpers.storage": storage,
                                      "aromatech_ambience.inventory_manager": INVENTORY_MANAGER_STUB}), self.assertLogs(coordinator_module._LOGGER, level="WARNING"):
@@ -468,7 +650,7 @@ class CoordinatorStorageTest(unittest.TestCase):
         coordinator = fake_coordinator()
         coordinator._store = None
         coordinator._last_observation_at = datetime.now(timezone.utc)
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         coordinator.estimates.observe = lambda *args, **kwargs: None
         state = complete_state([FIRST])
         state.intensity_presets = ((60, 120),)
@@ -495,7 +677,7 @@ class CoordinatorStorageTest(unittest.TestCase):
             for entry_id in ("first-entry", "second-entry"):
                 coordinator = fake_coordinator()
                 coordinator.hass = "hass-instance"
-                coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+                coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
                 coordinator.estimates.restore = restored.append
                 asyncio.run(coordinator.async_initialize_storage(entry_id))
                 self.assertIsInstance(coordinator._store, Store)
@@ -526,7 +708,7 @@ class CoordinatorStorageTest(unittest.TestCase):
             observations.append((stamp, values))
             coordinator.estimates.last_observation_at = stamp if values["complete"] else None
 
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         coordinator.estimates.observe = observe
         coordinator._store = None
         coordinator._last_observation_at = datetime.now(timezone.utc)
@@ -558,7 +740,7 @@ class CoordinatorStorageTest(unittest.TestCase):
         coordinator._store = None
         coordinator._last_observation_at = datetime.now(timezone.utc)
         events = []
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
 
         async def connect():
             return object(), False
@@ -587,7 +769,7 @@ class InventoryBoundaryTest(unittest.TestCase):
         inventory.execute("install_bottle", start, bottle_id=bottle)
         coordinator = fake_coordinator()
         coordinator._store = None
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         coordinator.inventory_manager = types.SimpleNamespace(add_usage=inventory.apply_usage, state=None, accounting_changed=Mock())
         state = complete_state([FIRST])
         state.intensity_presets = ((5, 300), (10, 240))
@@ -631,7 +813,7 @@ class InventoryBoundaryTest(unittest.TestCase):
     def test_observe_and_invalidate_capture_each_delta_once(self):
         coordinator = fake_coordinator()
         coordinator._store = None
-        coordinator.estimates = coordinator_module.UsageEstimator("UTC", 605)
+        coordinator.estimates = coordinator_module.UsageEstimator(timezone.utc, 605)
         deltas = []
         coordinator.inventory_manager = types.SimpleNamespace(add_usage=lambda *delta: deltas.append(delta), state=None, accounting_changed=Mock())
         state = complete_state([FIRST])

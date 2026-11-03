@@ -1,8 +1,9 @@
 """D46 clock-driven accounting and confirmation regression cases."""
 import asyncio
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 import unittest
 from unittest.mock import Mock, AsyncMock, patch
 
@@ -14,7 +15,7 @@ DAY = ((255, 8, 0, 20, 0, 2),)
 
 class ContinuousAccountingTests(unittest.TestCase):
     def estimator(self):
-        e = UsageEstimator("America/Toronto", 605)
+        e = UsageEstimator(ZoneInfo("America/Toronto"), 605)
         observation(e, T, schedules=DAY)
         return e
 
@@ -47,7 +48,7 @@ class ContinuousAccountingTests(unittest.TestCase):
         e = self.estimator()
         first = ((255, 8, 0, 20, 0, 1),)
         third = ((255, 8, 0, 20, 0, 3),)
-        e = UsageEstimator("America/Toronto", 10000)
+        e = UsageEstimator(ZoneInfo("America/Toronto"), 10000)
         observation(e, T, schedules=first)
         command_at = T + timedelta(minutes=40)
         e.begin_command(command_at, power=True, schedules=third, presets=PRESETS)
@@ -100,7 +101,7 @@ class ContinuousAccountingTests(unittest.TestCase):
             e.advance(T + timedelta(seconds=seconds))
         observation(e, T + timedelta(seconds=600), power=False, schedules=DAY)
         saved = json.loads(json.dumps(e.to_dict(), allow_nan=False))
-        restored = UsageEstimator("America/Toronto", 605)
+        restored = UsageEstimator(ZoneInfo("America/Toronto"), 605)
         restored.restore(saved)
         self.assertAlmostEqual(restored.active_seconds, 0)
         self.assertGreaterEqual(restored.active_seconds, 0)
@@ -111,7 +112,7 @@ class ContinuousAccountingTests(unittest.TestCase):
         e.advance(T + timedelta(minutes=10))
         saved = json.loads(json.dumps(e.to_dict()))
         for _ in range(2):
-            restored = UsageEstimator("America/Toronto", 605)
+            restored = UsageEstimator(ZoneInfo("America/Toronto"), 605)
             restored.restore(saved)
             restored.advance(T + timedelta(minutes=30))
             restored.advance(T + timedelta(minutes=30))
@@ -139,7 +140,7 @@ class ContinuousAccountingTests(unittest.TestCase):
 class IndependentTimerTests(unittest.IsolatedAsyncioTestCase):
     def make_coordinator(self):
         co = fake_coordinator()
-        co.estimates = UsageEstimator("UTC", 605)
+        co.estimates = UsageEstimator(timezone.utc, 605)
         co._store = None
         co.hass = object()
         co.scan_interval = 300
@@ -303,6 +304,6 @@ class IndependentTimerTests(unittest.IsolatedAsyncioTestCase):
             add_usage=Mock(), add_adjustment=Mock(), accounting_changed=Mock(), flush=flush)
         with patch.object(c.dt_util, 'utcnow', return_value=T):
             await co.async_record_bottle_weight(130, 73)
-        restored = UsageEstimator('UTC', 605)
+        restored = UsageEstimator(timezone.utc, 605)
         restored.restore(saved[-1])
         self.assertEqual(restored._checkpoint['net_g'], 57)

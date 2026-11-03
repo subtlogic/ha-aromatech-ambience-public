@@ -25,12 +25,12 @@ async def async_setup_entry(
 
 
 class AmbienceIntensity(AmbienceEntity, NumberEntity):
-    """Spray intensity, 1 to 4."""
+    """Spray intensity, 1 to 5."""
 
     _attr_name = "Intensity"
     _attr_icon = "mdi:scent"
     _attr_native_min_value = 1
-    _attr_native_max_value = 4
+    _attr_native_max_value = 5
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
 

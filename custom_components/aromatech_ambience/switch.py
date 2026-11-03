@@ -104,8 +104,9 @@ class AmbienceSound(AmbienceEntity, SwitchEntity):
 
 
 class AmbienceAlwaysOn(AmbienceEntity, SwitchEntity):
-    """All-week cycling with a durable restore point for the timed schedule."""
+    """Legacy state/backup view; write requests return a compatibility error."""
 
+    _attr_entity_registry_enabled_default = False
     _attr_name = "Always on"
     _attr_icon = "mdi:clock-outline"
 

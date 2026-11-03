@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import types
+from zoneinfo import ZoneInfo
 import unittest
 from unittest.mock import AsyncMock, Mock, patch, call
 
@@ -21,6 +22,8 @@ def module(name, **attrs):
 class TestLifecycle(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.events = []
+        self.zone = ZoneInfo("America/Toronto")
+        self.get_time_zone = Mock(return_value=self.zone)
         self.coordinator = types.SimpleNamespace(
             async_initialize_storage=AsyncMock(side_effect=lambda entry_id: self.events.append("storage")),
             async_initialize_schedule_mode=AsyncMock(side_effect=lambda entry_id: self.events.append("schedule_mode")),
@@ -45,6 +48,8 @@ class TestLifecycle(unittest.IsolatedAsyncioTestCase):
             "homeassistant.const": module("homeassistant.const", CONF_ADDRESS="address",
                 Platform=types.SimpleNamespace(BUTTON="button", LIGHT="light", NUMBER="number", SENSOR="sensor",
                                                SWITCH="switch", TIME="time")),
+            "homeassistant.exceptions": module("homeassistant.exceptions", ConfigEntryError=type("ConfigEntryError", (Exception,), {})),
+            "homeassistant.util": module("homeassistant.util", dt=types.SimpleNamespace(get_time_zone=self.get_time_zone)),
             "homeassistant.core": module("homeassistant.core", HomeAssistant=object),
             "homeassistant.helpers": module("homeassistant.helpers"),
             "homeassistant.helpers.config_validation": module(
@@ -95,8 +100,10 @@ class TestLifecycle(unittest.IsolatedAsyncioTestCase):
         other = self.hass.data[DOMAIN]["another-entry"]
         self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
         self.coordinator_factory.assert_called_once_with(
-            self.hass, "test-address", 45, time_zone="America/Toronto",
-            experimental_schedule_writes=True, options=dict(self.entry.options))
+            self.hass, "test-address", 45, time_zone=self.zone,
+            options=dict(self.entry.options))
+        self.get_time_zone.assert_called_once_with("America/Toronto")
+        self.assertIs(self.coordinator_factory.call_args.kwargs["time_zone"], self.zone)
         self.assertEqual(self.events, ["storage", "schedule_mode", "refresh", "forward"])
         self.coordinator.async_initialize_storage.assert_awaited_once_with("entry-1")
         self.assertIs(self.hass.data[DOMAIN]["another-entry"], other)
@@ -108,8 +115,15 @@ class TestLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_setup_defaults_keep_experimental_writes_disabled(self):
         self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
         self.coordinator_factory.assert_called_once_with(
-            self.hass, "test-address", 300, time_zone="America/Toronto",
-            experimental_schedule_writes=False, options={})
+            self.hass, "test-address", 300, time_zone=self.zone,
+            options={})
+
+    async def test_invalid_timezone_fails_before_storage_or_ble(self):
+        self.get_time_zone.return_value = None
+        with self.assertRaisesRegex(self.integration.ConfigEntryError, "timezone"):
+            await self.integration.async_setup_entry(self.hass, self.entry)
+        self.coordinator_factory.assert_not_called()
+        self.assertEqual(self.events, [])
 
     async def test_initial_ble_unavailability_does_not_skip_entity_setup(self):
         self.coordinator.last_update_success = False
@@ -129,6 +143,21 @@ class TestLifecycle(unittest.IsolatedAsyncioTestCase):
         await self.integration._async_reload(self.hass, self.entry)
         self.coordinator.async_apply_inventory_options.assert_awaited_once_with(self.entry.options)
         self.hass.config_entries.async_reload.assert_not_awaited()
+
+    async def test_app_compatibility_option_applies_without_reload_or_refresh(self):
+        self.hass.data = {DOMAIN: {"entry-1": self.coordinator}}
+        self.entry.options = {"app_light_compatibility": True}
+        await self.integration._async_reload(self.hass, self.entry)
+        self.coordinator.async_apply_inventory_options.assert_awaited_once_with(self.entry.options)
+        self.hass.config_entries.async_reload.assert_not_awaited()
+        self.coordinator.async_refresh.assert_not_awaited()
+
+    async def test_legacy_experimental_option_does_not_trigger_reload(self):
+        self.hass.data = {DOMAIN: {"entry-1": self.coordinator}}
+        self.entry.options = {"experimental_schedule_writes": True}
+        await self.integration._async_reload(self.hass, self.entry)
+        self.hass.config_entries.async_reload.assert_not_awaited()
+        self.coordinator.async_apply_inventory_options.assert_awaited_once_with(self.entry.options)
 
     async def test_unloaded_options_listener_is_noop(self):
         await self.integration._async_reload(self.hass, self.entry)

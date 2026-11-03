@@ -8,7 +8,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import timedelta, timezone, tzinfo
 from dataclasses import replace
 
 from bleak import BleakClient
@@ -20,9 +20,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import protocol as p
-from .const import DISCONNECT_DELAY, REPLY_TIMEOUT, SCAN_INTERVAL_SECONDS
+from .const import CONF_APP_LIGHT_COMPATIBILITY, DISCONNECT_DELAY, REPLY_TIMEOUT, SCAN_INTERVAL_SECONDS
 from .estimation import UsageEstimator
-from .schedule_mode import ScheduleMode, decode as decode_mode, encode as encode_mode, is_full_day, same_timing
+from .schedule_mode import ScheduleMode, decode as decode_mode, is_full_day
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         address: str,
         scan_interval: int = SCAN_INTERVAL_SECONDS,
         *,
-        time_zone: str = "UTC",
+        time_zone: tzinfo = timezone.utc,
         experimental_schedule_writes: bool = False,
         options: dict | None = None,
     ) -> None:
@@ -75,8 +75,10 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         # A ring keeps the whole exchange - greeting, command, reply, refresh.
         self.trace: deque[str] = deque(maxlen=TRACE_FRAMES)
         self.estimates = UsageEstimator(time_zone, 2 * scan_interval + REPLY_TIMEOUT)
-        self.experimental_schedule_writes = experimental_schedule_writes
+        # Legacy option is accepted for compatibility but cannot enable writes.
+        self.experimental_schedule_writes = False
         self._schedule_edit_lock = asyncio.Lock()
+        self._light_command_lock = asyncio.Lock()
         self._store = None
         self._last_observation_at = None
         self.options = dict(options or {})
@@ -102,8 +104,7 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
 
     @property
     def timed_schedule_controls_locked(self):
-        mode = getattr(self, "schedule_mode", None)
-        return bool(self.always_on or (mode is not None and mode.backup is not None))
+        return bool(self.always_on)
 
     @property
     def always_on_attributes(self):
@@ -111,14 +112,16 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         backup = mode.backup if mode else None
         saved = decode_mode(backup["previous"]) if backup else []
         first = saved[0] if saved else None
-        restore_pending = bool(backup and (backup["restoring"] is not None or self.always_on is not True))
         names = ((0, "Sun"), (1, "Mon"), (2, "Tue"), (3, "Wed"),
                  (4, "Thu"), (5, "Fri"), (6, "Sat"))
         return {
-            "experimental_enabled": self.experimental_schedule_writes,
-            "restore_available": bool(backup),
-            "restore_pending": restore_pending,
-            "recovery_required": restore_pending or bool(mode and mode.error),
+            "experimental_enabled": False,
+            "writes_supported": False,
+            "recovery_action": "Manage schedules in the AromaTech app",
+            "restore_available": False,
+            "restore_pending": False,
+            "saved_backup_retained": bool(backup),
+            "recovery_required": self.always_on is True or bool(mode and mode.error),
             "timed_controls_locked": self.timed_schedule_controls_locked,
             "storage_error": mode.error if mode else "Schedule storage not loaded",
             "saved_schedule": [
@@ -597,7 +600,7 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         *,
         build: Callable[[p.State | None], list[bytes]] | None = None,
         affects_usage: bool = True,
-    ) -> None:
+    ) -> p.State | None:
         """Send a command, then refresh so entities reflect the device."""
         reported = await self._exchange(frames, build=build, affects_usage=affects_usage)
         if _carries_state(reported):
@@ -609,6 +612,7 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
             if self.estimates.command_status == "pending":
                 await self._fail_pending_command()
                 raise HomeAssistantError("Device did not confirm the scenting change; previous counting settings retained")
+        return reported
 
     async def async_set_power(self, on: bool) -> None:
         # Keep begin/write/readback/outcome indivisible against other usage changes.
@@ -624,12 +628,58 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         rgb: tuple[int, int, int] | None = None,
         brightness: int | None = None,
     ) -> None:
+        async with self._light_command_lock:
+            await self._async_set_light(mode, rgb, brightness)
+
+    async def _async_set_light(self, mode, rgb, brightness):
+        compatibility = self.options.get(CONF_APP_LIGHT_COMPATIBILITY, False)
+        if compatibility and mode in (1, 2, 3):
+            # The app may have changed stored RGB since the last HA heartbeat.
+            # Decide whether repair is needed from a fresh full-state report.
+            fresh = await self._exchange(
+                p.sync_time(dt_util.now()), handshake=False, affects_usage=False
+            )
+            if (fresh is None or len(fresh.raw.get(p.CMD_LIGHT, b"")) != 6
+                    or fresh.rgb is None or fresh.brightness is None):
+                raise HomeAssistantError("A fresh light report is required for app compatibility")
+            self.async_set_updated_data(_merge(self.data, fresh))
         current = self.data
         if rgb is None:
             rgb = current.rgb if current and current.rgb else (0, 0, 0)
         if brightness is None:
             brightness = current.brightness if current and current.brightness else 0x64
+        if compatibility:
+            brightness = 15 if brightness == 14 else brightness
+            rgb = tuple(15 if channel == 14 else channel for channel in rgb)
+            if mode in (1, 2, 3):
+                # Presets ignore RGB writes. Repair stored custom colour first;
+                # enabling the option alone never changes the device.
+                if current is None or current.rgb is None:
+                    raise HomeAssistantError(
+                        "A current light colour is required for app compatibility; refresh and retry"
+                    )
+                if 14 in current.rgb:
+                    corrected = tuple(15 if channel == 14 else channel for channel in current.rgb)
+                    try:
+                        reported = await self._command(p.light(4, rgb=corrected, brightness=brightness), affects_usage=False)
+                        if not self._light_matches(reported, 4, corrected, brightness):
+                            raise HomeAssistantError("Device did not confirm the app-compatible colour")
+                    finally:
+                        # Do not leave the light in temporary Custom mode if the
+                        # correction fails. Report errors; never fake device state.
+                        restored = await self._command(p.light(mode, rgb=corrected, brightness=brightness), affects_usage=False)
+                        if not self._light_matches(restored, mode, corrected, brightness):
+                            raise HomeAssistantError(
+                                "Device did not confirm the requested light preset after colour correction; check the light"
+                            )
+                    return
         await self._command(p.light(mode, rgb=rgb, brightness=brightness), affects_usage=False)
+
+    @staticmethod
+    def _light_matches(reported, mode, rgb, brightness):
+        return (reported is not None and p.CMD_LIGHT in reported.raw
+                and reported.light_mode == mode and reported.rgb == rgb
+                and reported.brightness == brightness)
 
     async def async_set_schedule(
         self,
@@ -657,111 +707,30 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         }.items() if value is not None}
         if not changes:
             raise HomeAssistantError("Supply at least one schedule field")
-        if intensity is not None and (type(intensity) is not int or not 1 <= intensity <= 4):
-            raise HomeAssistantError("New intensity writes must be 1–4; level 5 is not hardware validated")
+        if intensity is not None and (type(intensity) is not int or not 1 <= intensity <= 5):
+            raise HomeAssistantError("Intensity must be an integer from 1 to 5")
         await self._edit_schedules(slot, changes, allow_append=allow_append)
 
     async def async_set_always_on(self, enabled=True) -> None:
-        """Journal the timed list before changing mode; restore only our own write."""
-        if type(enabled) is not bool:
-            raise HomeAssistantError("Always on must be a boolean")
-        if enabled and not self.experimental_schedule_writes:
-            raise HomeAssistantError(
-                "Enable Experimental schedule writes in the AromaTech integration options to use Always on")
-        mode = getattr(self, "schedule_mode", None)
-        if mode is None or mode.error:
-            raise HomeAssistantError(mode.error if mode else "Previous schedule storage is not loaded")
-        async with self._schedule_edit_lock:
-            await self.async_refresh()
-            current = self._fresh_schedule_list()
-            if not current:
-                raise HomeAssistantError("Create a timed schedule before using Always on")
-            backup = mode.backup
-            try:
-                if enabled:
-                    if backup:
-                        previous, active = decode_mode(backup["previous"]), decode_mode(backup["active"])
-                        if backup["restoring"] is not None:
-                            raise HomeAssistantError("Finish turning Always on off before enabling it again")
-                        if same_timing(current, active):
-                            return
-                        if not same_timing(current, previous):
-                            raise HomeAssistantError("Device schedule changed outside Always on; saved schedule was not overwritten")
-                    else:
-                        if is_full_day(current):
-                            raise HomeAssistantError("Already all day, but no saved timed schedule is available to restore")
-                        previous = current
-                    target = [replace(current[0], days_mask=255, start_hour=8,
-                                      start_minute=0, end_hour=8, end_minute=0)]
-                    target += [replace(slot, days_mask=slot.days_mask & 127) for slot in previous[1:]]
-                    backup = {"previous": encode_mode(previous), "active": encode_mode(target), "restoring": None}
-                    await mode.save(backup)  # Checked disk persistence must precede BLE.
-                    await self._replace_mode_schedules(current, target)
-                else:
-                    if not backup:
-                        if is_full_day(current):
-                            raise HomeAssistantError("No saved timed schedule to restore; set a timed schedule in the vendor app first")
-                        return
-                    previous, active = decode_mode(backup["previous"]), decode_mode(backup["active"])
-                    restoring = decode_mode(backup["restoring"]) if backup["restoring"] else None
-                    if same_timing(current, previous) or (restoring is not None and current == restoring):
-                        await mode.save(None)  # Completed restore or a failed activation.
-                    else:
-                        if not same_timing(current, active):
-                            raise HomeAssistantError("Device schedule changed outside Always on; refusing to overwrite it")
-                        target = [replace(previous[0], intensity=current[0].intensity), *previous[1:]]
-                        await mode.save({**backup, "restoring": encode_mode(target)})
-                        await self._replace_mode_schedules(current, target)
-                        await mode.save(None)
-            except (OSError, ValueError, RuntimeError) as err:
-                raise HomeAssistantError(f"Always on operation could not safely complete: {err}") from err
-            finally:
-                self.async_update_listeners()
-
-    def _fresh_schedule_list(self):
-        state = self.data
-        if (not self.last_update_success or state is None or state.schedule_status != "complete"
-                or state.schedule_raw is None or state.schedules is None):
-            raise HomeAssistantError("A fresh complete schedule report is required")
-        return list(state.schedules)
-
-    async def _replace_mode_schedules(self, original, expected):
-        """Called under schedule lock, preserves every other command's power state."""
-        def build(current):
-            if (current is None or current.schedule_status != "complete"
-                    or current.schedule_raw is None or current.schedules is None):
-                raise HomeAssistantError("No complete fresh schedule snapshot; refusing mode change")
-            if list(current.schedules) not in (original, expected):
-                raise HomeAssistantError("Schedule changed during mode update; refusing to overwrite it")
-            return p.encode_schedules(expected)
-
-        for attempt in range(SCHEDULE_WRITE_ATTEMPTS):
-            reported = await self._exchange(build=build)
-            if _carries_state(reported):
-                self.async_set_updated_data(_merge(self.data, reported))
-            await self.async_refresh()
-            if self.last_update_success and self.data is not None and self.data.schedule_status == "complete" and self.data.schedules == expected:
-                return
-            if attempt < SCHEDULE_WRITE_ATTEMPTS - 1:
-                await asyncio.sleep(RETRY_BACKOFF)
-        await self._fail_pending_command()
-        raise HomeAssistantError("Device did not retain Always on schedule after fresh readback; saved schedule retained")
+        """Compatibility endpoint: preserve saved data without unverified writes."""
+        raise HomeAssistantError(
+            "Always on writes and automatic restoration are unavailable pending hardware "
+            "validation. Manage the schedule in the AromaTech app; saved schedules are retained.")
 
     async def async_delete_schedule(self, slot: int) -> None:
-        await self._edit_schedules(slot, {}, delete=True)
+        """Compatibility endpoint for existing automations; never sends a payload."""
+        raise HomeAssistantError(
+            "Schedule deletion is unavailable pending hardware validation. Use the AromaTech app.")
 
     async def _edit_schedules(self, slot, changes, *, allow_append=False, delete=False):
-        if type(slot) is not int or not 1 <= slot <= 5:
-            raise HomeAssistantError("Schedule slot must be 1–5")
+        if delete or allow_append:
+            raise HomeAssistantError("Schedule append/delete writes are unavailable; use the AromaTech app")
+        if type(slot) is not int or slot != 1:
+            raise HomeAssistantError("Only the existing single schedule can be edited")
         async with self._schedule_edit_lock:
             await self.async_refresh()
             if not self.last_update_success:
                 raise HomeAssistantError("A fresh schedule report is required")
-            mode = getattr(self, "schedule_mode", None)
-            if (self.always_on or (mode is not None and mode.backup is not None)) and not (
-                slot == 1 and set(changes) == {"intensity"} and not delete and not allow_append
-            ):
-                raise HomeAssistantError("Turn Always on off to restore and edit the timed schedule")
             original = None
             expected = None
 
@@ -771,23 +740,15 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
                         or current.schedule_raw is None or current.schedules is None):
                     raise HomeAssistantError("No complete parsed schedule snapshot; refusing to rewrite")
                 actual = list(current.schedules)
-                if is_full_day(actual) and not (
-                    slot == 1 and set(changes) == {"intensity"} and not delete and not allow_append
-                ):
-                    raise HomeAssistantError("Turn Always on off before editing the timed schedule")
+                try:
+                    p.validate_schedule_write(actual)
+                except ValueError as err:
+                    raise HomeAssistantError(str(err)) from err
                 if original is not None:
                     if actual != original and actual != expected:
                         raise HomeAssistantError("Schedule changed during retry; refresh before editing again")
                     return p.encode_schedules(expected)
                 original = actual
-                append = slot == len(actual) + 1 and allow_append and not delete
-                if not append and slot > len(actual):
-                    raise HomeAssistantError("Slot does not exist; append only at the next slot")
-                managed_intensity = (mode is not None and mode.backup is not None
-                                     and slot == 1 and set(changes) == {"intensity"}
-                                     and same_timing(actual, decode_mode(mode.backup["active"])))
-                if (delete or append or len(actual) > 1) and not self.experimental_schedule_writes and not managed_intensity:
-                    raise HomeAssistantError("Multi-slot/append/delete writes require the experimental schedule option")
                 expected = list(actual)
                 try:
                     fields = dict(changes)
@@ -795,7 +756,7 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
                     day_bits = fields.pop("day_bits", None)
                     day_bit = fields.pop("day_bit", None)
                     day_on = fields.pop("day_on", None)
-                    mask = 0 if append else actual[slot - 1].days_mask
+                    mask = actual[slot - 1].days_mask
                     if day_bit is not None or day_on is not None:
                         if type(day_bit) is not int or not 0 <= day_bit <= 6 or type(day_on) is not bool:
                             raise ValueError("A day toggle requires a bit 0–6 and boolean")
@@ -810,22 +771,12 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
                         mask = (mask | 0x80) if enabled else (mask & 0x7F)
                     if enabled is not None or day_bits is not None or day_bit is not None:
                         fields["days_mask"] = mask
-                    if delete:
-                        del expected[slot - 1]
-                    elif append:
-                        required = {"days_mask", "start_hour", "start_minute", "end_hour", "end_minute", "intensity"}
-                        if not required.issubset(fields) or enabled is None or day_bits is None:
-                            raise ValueError("A new slot requires days, start, end and intensity")
-                        expected.append(p.Schedule(**fields))
-                    else:
-                        expected[slot - 1] = replace(actual[slot - 1], **fields)
-                    if not delete and (append or any(key in changes for key in (
-                            "start_hour", "start_minute", "end_hour", "end_minute",
-                            "days_mask", "day_bits", "day_bit", "enabled"))):
-                        _validate_edited_window(expected, slot - 1, allow_full_day=self.experimental_schedule_writes, check_window=append or any(
-                            key in changes for key in ("start_hour", "start_minute", "end_hour", "end_minute")))
-                    if is_full_day(expected) and not is_full_day(actual):
-                        raise ValueError("Use the Always on switch so the timed schedule is saved before enabling all day")
+                    expected[slot - 1] = replace(actual[slot - 1], **fields)
+                    if any(key in changes for key in ("start_hour", "start_minute", "end_hour",
+                            "end_minute", "days_mask", "day_bits", "day_bit", "enabled")):
+                        _validate_edited_window(expected, slot - 1, allow_full_day=False,
+                            check_window=any(key in changes for key in (
+                                "start_hour", "start_minute", "end_hour", "end_minute")))
                     return p.encode_schedules(expected)
                 except (ValueError, TypeError) as err:
                     raise HomeAssistantError(str(err)) from err

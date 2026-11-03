@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+from zoneinfo import ZoneInfo
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).parents[1] / "custom_components/aromatech_ambience/estimation.py"
 SPEC = importlib.util.spec_from_file_location("ambience_estimation_under_test", SOURCE)
@@ -23,6 +25,20 @@ def observation(est, now, *, power=True, schedules=(ALL,), presets=PRESETS, **kw
 
 
 class EstimationTests(unittest.TestCase):
+    def test_command_recalculation_reuses_injected_timezone_without_zone_lookup(self):
+        zone = ZoneInfo("America/Toronto")
+        # A name-to-zone lookup must not occur in construction or accounting.
+        with patch("zoneinfo.ZoneInfo", side_effect=AssertionError("timezone disk lookup")):
+            e = UsageEstimator(zone, 605)
+            self.assertIs(e._zone, zone)
+            observation(e, T)
+            constructor = module.UsageEstimator
+            with patch.object(module, "UsageEstimator", wraps=constructor) as factory:
+                cycles, seconds = e._amount(T, T + timedelta(seconds=250), e._inputs)
+            self.assertIs(factory.call_args.args[0], zone)
+            self.assertAlmostEqual(cycles, 1)
+            self.assertAlmostEqual(seconds, 10)
+
     def test_full_day_non_midnight_endpoints_cover_midnight(self):
         e = self.estimator(gap=90000)
         slots = ((255, 8, 0, 8, 0, 1),)
@@ -41,7 +57,7 @@ class EstimationTests(unittest.TestCase):
         self.assertEqual(e.unobserved_seconds, 0)
 
     def estimator(self, gap=7200):
-        return UsageEstimator("America/Toronto", gap)
+        return UsageEstimator(ZoneInfo("America/Toronto"), gap)
 
     def test_expected_fractional_cycles_and_active_seconds(self):
         e = self.estimator()

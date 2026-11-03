@@ -5,14 +5,15 @@
 # renamed it, adjust the IDs, e.g. "Living room diffuser" gives
 # switch.living_room_diffuser_scenting.
 #
-# This is the card shown in images/dashboard-popup.png. There it sits inside a
-# Bubble Card pop-up (custom:bubble-card, from HACS); see the note at the end.
+# Targets integration 0.6.4: intensity 1–5 and one whole-hour timed schedule.
+# The screenshot shows the separate Bubble example, not this core-card layout.
+# To wrap this card in a Bubble pop-up, see the note at the end.
 
 type: vertical-stack
 cards:
   - type: markdown
     content: |-
-      **AromaTech Ambience** · scenting {{ states('switch.ambience_scenting') }} · intensity {{ states('number.ambience_intensity') }} / 4
+      **AromaTech Ambience** · scenting {{ states('switch.ambience_scenting') }} · intensity {{ states('number.ambience_intensity') }} / 5
 
       Schedule {{ states('switch.ambience_schedule_enabled') }} · {{ states('time.ambience_schedule_from')[:5] }}–{{ states('time.ambience_schedule_to')[:5] }}
 

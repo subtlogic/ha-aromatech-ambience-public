@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.4
+
+- Add optional AromaTech app light compatibility: avoid value 14 in outgoing
+  brightness/RGB and repair stored preset colours with confirmed Custom/preset
+  commands. Disabled by default; no commands are sent when enabling the option.
+- Expose intensity level 5 in the slider and schedule action. Device timing is
+  reported as 25 seconds spraying / 90 seconds paused on the observed unit;
+  an HA-originated level-5 write and restoration were confirmed by independent
+  device polls, with other schedule fields unchanged.
+
+- Reuse Home Assistant's cached timezone during setup and command accounting.
+- Remove unverified minute-level, multi-slot, append/delete and Always on writes,
+  including intensity rewrites of those schedules and automatic restoration.
+- Retain existing data, entity IDs and basic controls. Legacy Always on and delete
+  actions return explanatory errors; use the AromaTech app for unsupported edits.
+- Remove the experimental-write option and obsolete dashboard write controls.
+- Refresh upgrade guidance and example instructions for 0.6.4, identify earlier
+  screenshots, and document successful live light-option acceptance and the
+  resolution of both HACS review requests.
+
 ## 0.6.3
 
 - Set the maintainer to `@subtlogic` and categorize the integration for HACS.

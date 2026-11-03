@@ -64,7 +64,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 hour, minute = map(int, data[field].split(":"))
                 fields[f"{prefix}_hour"] = hour
                 fields[f"{prefix}_minute"] = minute
-        await coordinator.async_set_schedule(slot=data["slot"], allow_append=True, **fields)
+        await coordinator.async_set_schedule(slot=data["slot"], allow_append=False, **fields)
 
     async def delete_schedule(call: ServiceCall) -> None:
         await _coordinator(hass, call.data["config_entry_id"]).async_delete_schedule(call.data["slot"])
@@ -82,7 +82,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         **slot, vol.Optional("start"): clock_time, vol.Optional("end"): clock_time,
         vol.Optional("days_mask"): vol.All(integer, vol.Range(min=0, max=127)),
         vol.Optional("enabled"): cv.boolean,
-        vol.Optional("intensity"): vol.All(integer, vol.Range(min=1, max=4)),
+        vol.Optional("intensity"): vol.All(integer, vol.Range(min=1, max=5)),
     }))
     hass.services.async_register(DOMAIN, "delete_schedule", delete_schedule, schema=vol.Schema(slot))
     hass.services.async_register(DOMAIN, "record_bottle_weight", record_bottle_weight, schema=vol.Schema({

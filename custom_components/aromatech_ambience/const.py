@@ -4,7 +4,9 @@ DOMAIN = "aromatech_ambience"
 
 CONF_ADDRESS = "address"
 
-# Reserved compatibility constant; ordinary commands do not use authentication.
+# The vendor app defaults to this and the device accepted every command without
+# any authentication exchange appearing in the captures. Kept here in case a
+# login turns out to be needed on a factory-reset unit.
 DEFAULT_PASSWORD = "8888"
 
 # How long to wait for the device to answer a command on the notify
@@ -26,3 +28,4 @@ MIN_SCAN_INTERVAL = 30
 MAX_SCAN_INTERVAL = 3600
 
 CONF_EXPERIMENTAL_SCHEDULE_WRITES = "experimental_schedule_writes"
+CONF_APP_LIGHT_COMPATIBILITY = "app_light_compatibility"

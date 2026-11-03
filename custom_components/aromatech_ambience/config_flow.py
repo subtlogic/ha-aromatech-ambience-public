@@ -26,7 +26,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 
 from .const import (
-    CONF_EXPERIMENTAL_SCHEDULE_WRITES,
+    CONF_APP_LIGHT_COMPATIBILITY,
     CONF_SCAN_INTERVAL,
     DOMAIN,
     MAX_SCAN_INTERVAL,
@@ -138,9 +138,10 @@ class AmbienceOptionsFlow(OptionsFlow):
     def _settings_schema(self):
         options = self.config_entry.options
         return vol.Schema({
+            vol.Required(CONF_APP_LIGHT_COMPATIBILITY,
+                         default=options.get(CONF_APP_LIGHT_COMPATIBILITY, False)): bool,
             vol.Required(CONF_SCAN_INTERVAL, default=options.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL_SECONDS)):
                 vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)),
-            vol.Required(CONF_EXPERIMENTAL_SCHEDULE_WRITES, default=options.get(CONF_EXPERIMENTAL_SCHEDULE_WRITES, False)): bool,
             vol.Required("refill_notifications", default=options.get("refill_notifications", False)): bool,
             vol.Required("refill_days", default=options.get("refill_days", 7)): _number(),
             vol.Required("low_oil_g", default=options.get("low_oil_g", 5)): _number(),

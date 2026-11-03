@@ -1,4 +1,5 @@
-# Requires integration 0.6.1+, Bubble Card, and the optional management module.
+# Targets integration 0.6.4, Bubble Card, and the optional management module.
+# Intensity uses the entity's 1–5 range; schedule writes require one whole-hour slot.
 # Replace EVERY replace_me entity ID and REPLACE_WITH_CONFIG_ENTRY_ID.
 # See README.md for resource installation and an entity-ID checklist.
 # Add this vertical stack as ONE manual card; popup hashes must be unique per dashboard.
@@ -226,125 +227,24 @@ cards:
       - Flow
       - 'Off'
     - type: light-color-favorites
-  - type: conditional
-    conditions:
-    - condition: state
-      entity: switch.replace_me_always_on
-      state:
-      - "on"
-      - "off"
-    card:
-      type: custom:bubble-card
-      card_type: button
-      button_type: switch
-      entity: switch.replace_me_always_on
-      name: Always on · 24 hours
-      icon: mdi:clock-time-eight-outline
-      show_state: true
-      card_layout: large
-      scrolling_effect: false
-      tap_action:
-        action: toggle
-      button_action:
-        tap_action:
-          action: toggle
-  - type: conditional
-    conditions:
-    - condition: template
-      value_template: "{{ states('switch.replace_me_always_on') not in ['on', 'off'] }}"
-    card:
-      type: markdown
-      content: >-
-        **Always on:** install a compatible integration version with the Always on switch to use this
-        control. If already installed, wait for the diffuser to reconnect.
-  - type: conditional
-    conditions:
-    - condition: template
-      value_template: "{{ not is_state('switch.replace_me_always_on', 'on') }}"
-    card:
-      type: entities
-      title: Schedule
-      show_header_toggle: false
-      entities:
-      - entity: switch.replace_me_schedule_enabled
-        name: Schedule enabled
-      - entity: time.replace_me_schedule_from
-        name: Start
-      - entity: time.replace_me_schedule_to
-        name: End
-      - entity: sensor.replace_me_schedule
-        name: Days
-        type: simple-entity
-  - type: conditional
-    conditions:
-    - condition: state
-      entity: switch.replace_me_always_on
-      state: "on"
-    card:
-      type: entities
-      title: Schedule · paused by Always on
-      show_header_toggle: false
-      card_mod:
-        style: |
-          ha-card { opacity: 0.5; }
-      entities:
-      - type: attribute
-        entity: switch.replace_me_always_on
-        attribute: saved_enabled
-        name: Schedule enabled
-        icon: mdi:calendar-check
-        tap_action:
-          action: none
-      - type: attribute
-        entity: switch.replace_me_always_on
-        attribute: saved_start
-        name: Start
-        icon: mdi:clock-start
-        tap_action:
-          action: none
-      - type: attribute
-        entity: switch.replace_me_always_on
-        attribute: saved_end
-        name: End
-        icon: mdi:clock-end
-        tap_action:
-          action: none
-      - type: attribute
-        entity: switch.replace_me_always_on
-        attribute: saved_days
-        name: Days
-        icon: mdi:calendar-week
-        tap_action:
-          action: none
-  - type: conditional
-    conditions:
-    - condition: template
-      value_template: "{{ state_attr('switch.replace_me_always_on', 'restore_pending') == true }}"
-    card:
-      type: custom:bubble-card
-      card_type: button
-      button_type: name
-      entity: switch.replace_me_always_on
-      name: Finish restoring saved schedule
-      icon: mdi:backup-restore
-      card_layout: large
-      tap_action:
-        action: perform-action
-        perform_action: switch.turn_off
-        target:
-          entity_id: switch.replace_me_always_on
-      button_action:
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.replace_me_always_on
+  - type: entities
+    title: Schedule
+    show_header_toggle: false
+    entities:
+    - entity: switch.replace_me_schedule_enabled
+      name: Schedule enabled
+    - entity: time.replace_me_schedule_from
+      name: Start
+    - entity: time.replace_me_schedule_to
+      name: End
+    - entity: sensor.replace_me_schedule
+      name: Days
+      type: simple-entity
   - type: markdown
     content: >-
-      **Always on** repeats the selected intensity's spray/pause cycle every day.
-      Turn it off to restore your saved schedule. **Scenting** remains the master
-      on/off control. Enable **Experimental schedule writes** in integration
-      options before first use; full-day operation still needs physical validation.
+      Schedule edits require a single whole-hour timed schedule. Use the AromaTech
+      app for minute-level, multi-slot or Always on schedules. Intensity changes
+      also rewrite the schedule and are unavailable for those configurations.
   - type: markdown
     content: Scenting shows whether the diffuser is enabled. The device controls its spray intervals; on does not mean continuous
       spraying.

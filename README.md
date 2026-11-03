@@ -32,8 +32,9 @@ bottles were created; b4 and earlier cannot read the continuous-counter fill for
 at all. Redownloading older code alone is not a safe rollback. Do not delete the
 integration to work around a storage error.
 
-Experimental extended schedule writes and Always on remain opt-in and require
-further physical validation. Firmware discovery and OTA are not included.
+Unverified minute-level, multi-slot, append/delete and Always on writes are
+unavailable pending physical validation. Reading these schedules remains supported.
+Firmware discovery and OTA are not included.
 
 > Not affiliated with or endorsed by AromaTech. "AromaTech" and "Ambience" are
 > used only to identify the supported hardware.
@@ -61,10 +62,10 @@ Oil balance, days, scent/bottle, refill status and connection health stay enable
 | Scenting | switch | Master on/off: whether the diffuser scents at all |
 | Light | light | RGB colour, brightness, effects Warm / Cool / Flow / Off |
 | Sound | switch | The unit's audible feedback |
-| Intensity | number | 1–4, edits schedule slot 1 |
+| Intensity | number | 1–5, edits schedule slot 1 |
 | Schedule enabled | switch | Enables schedule slot 1 |
 | Schedule 1 Mon … 7 Sun | switch | One per weekday for slot 1; the numbers order weekdays, not slots |
-| Schedule from / to | time | Slot 1 start/end, with minute precision |
+| Schedule from / to | time | Minute-precision display; writes require one existing whole-hour timed slot |
 | Schedule | sensor | Summary and ordered list of up to five schedules in attributes |
 | Schedule 1 spray / pause duration | sensor | Device-reported timing for slot 1's intensity, in seconds |
 | Estimated sprays / spray time | sensor | Fractional expected cycles and expected active seconds |
@@ -77,8 +78,8 @@ Oil balance, days, scent/bottle, refill status and connection health stay enable
 | Daily grams / days remaining | sensor | Conditional forecast from the recurring weekly schedule and reported timings |
 | Refill status | sensor | Weighing/calibration needs, refill soon, low or estimated depleted |
 
-Bottle management and forecasts use the local inventory. App-derived multi-slot and minute
-handling still require physical acceptance testing.
+Bottle management and forecasts use the local inventory. Multi-slot and minute-valued
+schedules remain readable; edits to them, including intensity changes, require the AromaTech app.
 
 Schedule edits are confirmed against a fresh report from the device and retried
 up to three times. If the device still holds the old value, the action fails
@@ -122,51 +123,63 @@ sends a time sync, reads the device's full state and disconnects. Shorter
 intervals pick up changes made in the vendor app sooner, but use one of the
 proxy's connection slots more often. An ESP32 proxy has only three.
 
-**Experimental schedule writes** defaults to off. Enable it only for deliberate
-testing: append, delete, and any edit when multiple slots exist are blocked
-otherwise. Reading multiple slots does not require this option. Existing scalar
-controls always target slot 1 and never create a missing slot.
+**AromaTech app light compatibility** defaults off. Open **Settings → Devices &
+services → AromaTech Ambience → Configure → Settings** to enable it. On the tested setup, the
+vendor app can display Off after reconnecting when a stored RGB channel or device
+brightness equals 14, even though the light is on. Enable this option to replace
+those outgoing values with 15. HA displays the actual reported values.
+Preset commands first read fresh device state. If stored RGB contains 14, the next preset command briefly selects
+Custom to correct the stored colour, then returns to the requested preset.
+Off never performs that temporary Custom step. Enabling the option alone sends
+no light commands; apply a light setting afterward. A failed confirmation raises
+an error rather than claiming the repair succeeded. This is a workaround tested
+on one device, not a vendor-app fix or gamma correction.
+
+After enabling it, close the AromaTech app, select **Warm** at **50%** in HA,
+then reopen the app to check its indicator. This sequence passed on the tested
+unit. Disabling the option stops future substitutions; it does not undo colours
+already stored on the diffuser.
+
+Schedule writes require a single existing slot with whole-hour times and unequal
+start/end times. The former experimental option no longer enables extended writes,
+even if it remains in saved settings. Scalar controls never create a missing slot.
 
 **Refill notifications** default to off. Optional persistent Home Assistant
 notifications use thresholds of 7 days, 5 g low oil and 0 g estimated depletion.
 Low-oil threshold must exceed the depleted threshold. Forecast settings apply
-without a reload; changing heartbeat or experimental schedule settings reloads
-the entry. Alerts never turn scenting off automatically.
+without a reload; changing heartbeat settings reloads the entry.
+Alerts never turn scenting off automatically.
 
 ### Schedule actions
 
 Actions target a loaded integration using `config_entry_id`:
 
-- `aromatech_ambience.set_schedule`: `slot` is 1–5. Existing slots accept
-  optional `start` / `end` (`HH:MM`), `days_mask` (0–127), `enabled`, and
-  `intensity` (1–4). Append only at the next position, supplying every field.
-- `aromatech_ambience.delete_schedule`: deletes `slot`; later slots move down.
+- `aromatech_ambience.set_schedule`: `slot` must be 1, with exactly one schedule
+  on the device. Optional fields are `start` / `end` (`HH:00`), `days_mask`
+  (0–127), `enabled`, and `intensity` (1–5). Creating slots is unavailable.
+- `aromatech_ambience.delete_schedule`: retained for compatibility, but returns
+  an explanatory error without sending a schedule command. Use the AromaTech app.
 
-Day masks use bit 0 for Sunday through bit 6 for Saturday; this mapping remains
-inferred. Enabling is separate from the day mask. Writes reject end times at or
-before the start and overlaps involving the edited slot on enabled shared days.
-Adjacent windows are allowed. Untouched slots and their four opaque bytes are
-preserved. Success requires a fresh complete list matching the requested result;
-a write acknowledgement alone is insufficient.
+The original and outgoing schedule must both meet the supported write shape.
+An intensity or weekday edit cannot resend a minute-valued, multi-slot or
+all-day schedule. Restore a single whole-hour timed schedule in the AromaTech app
+before editing it here. New time windows must end after start on the same day.
+Day-bit mapping remains inferred. Opaque bytes are preserved, and success requires
+a fresh complete report matching the requested result, not just an acknowledgement.
 
-### Always on (experimental)
+### Existing Always on users
 
-The **Always on** switch saves and restores your timed schedule. Enable **Experimental schedule writes** in
-integration options before first use. On saves the complete timed schedule to a
-separate checked store and activates the app's full-day encoding. Off restores
-the saved schedule, retaining current intensity. Master Scenting is unchanged.
-Other slots are temporarily disabled and restored, never discarded.
+Always on writes and automatic restoration are unavailable pending hardware
+validation. The legacy switch retains its ID and saved-schedule attributes for
+existing installations, but On and Off return an explanatory error. It is disabled
+by default for new installations. Use the AromaTech app to restore a timed schedule.
+Backups are preserved and do not block supported edits after manual recovery.
+The updated example has no Always on or restore buttons; replace previously
+installed example YAML separately.
 
-Timed schedule controls are disabled while Always on is active or recovery is
-pending. The updated Bubble example shows the saved days/times greyed out and
-provides a restore action for unfinished transitions. The schedule backup survives
-HA restart; device edits made elsewhere are not silently overwritten. An externally
-created full-day mode without a backup must first be changed in the vendor app.
-Full-day operation remains physically unvalidated; normal spray/pause cycles continue.
-
-Bottle consumed-mass, spray-time and mg/s sensors retain their existing data. Missing
-historical consumption is not reconstructed. Updating the integration does not activate
-Always on or change scenting settings, and does not install dashboard YAML automatically.
+This update does not change the device's stored schedule, master scenting state,
+bottle inventory or estimator history. Automations calling removed write operations
+will receive errors. Reading schedules configured by the vendor app still works.
 
 ### Usage estimates and weighing
 
@@ -174,12 +187,17 @@ Estimated sprays are fractional expected cycles from schedules and the reported
 spray/pause durations, not counted physical events. A Home Assistant timer advances
 usage from the last known settings, in Home Assistant's time zone. Bluetooth
 reports confirm those assumptions; missed reports do not freeze the counter.
+Reload the integration after changing Home Assistant's timezone.
 Power off and recognized inactive schedule windows contribute zero cycles.
 Ambiguous or unsupported windows remain uncertain and overlaps are never counted
 twice. Saved accounting time and assumptions permit one-time restart catch-up,
 marked uncertain. Legacy stores without those assumptions start prospectively;
-missing historical usage is not invented. Intensity 5 can be decoded and estimated when
-the device supplies its timing, but new intensity writes remain limited to 1–4.
+missing historical usage is not invented. Intensity 5 is supported using the
+device's reported timing; the observed unit reports 25 seconds spraying and a
+90-second pause. Timings are device-reported, not stopwatch measurements. An
+HA-originated level-5 write was confirmed by an independent device poll on the
+tested unit, with all other schedule fields unchanged and the original intensity
+successfully restored. See the validation document for scope and limitations.
 
 Use **Add scent**, **Add bottle**, then **Install bottle** in the integration
 options. Before installing or storing a bottle, turn **Scenting off** yourself;
@@ -243,8 +261,8 @@ normal; the integration retries on the next heartbeat.
 ## Limitations
 
 - Tested on one Ambience unit. Other AromaTech models are not supported.
-- Multi-slot, append/delete and minute-level behavior have offline test
-  coverage but remain pending physical validation.
+- Minute-level, multi-slot, append/delete and Always on writes remain physically
+  unvalidated and are unavailable. Parsing tests do not establish device acceptance.
 - The weekday bit order (bit 0 = Sunday) is inferred. Please open an issue if
   the day switches do not match the vendor app.
 
