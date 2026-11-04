@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.5
+
+- Clarify setup when a diffuser is already configured and no additional device
+  is discovered. Guide users to their existing entry without implying it is
+  connected or preventing them from adding another diffuser.
+- Lead HACS installation with catalog search, retain custom repositories as a
+  fallback, and explain that existing installations do not need to be added again.
+
+
 ## 0.6.4
 
 - Add optional AromaTech app light compatibility: avoid value 14 in outgoing

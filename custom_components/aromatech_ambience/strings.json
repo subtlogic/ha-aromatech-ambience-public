@@ -13,7 +13,8 @@
     },
     "abort": {
       "already_configured": "This diffuser is already set up",
-      "no_devices_found": "No Ambience diffuser was heard recently. It advertises intermittently, so try again in a minute, and check it is in range of a Bluetooth proxy.",
+      "no_devices_found": "No new Ambience diffuser was discovered. For a new diffuser, close the AromaTech app, check that it is in range of a Bluetooth adapter or proxy, and try again in a minute.",
+      "no_new_devices_found": "An Ambience integration is already configured, and no additional diffuser was discovered. To use your existing diffuser, close this dialog and open its entry under Settings → Devices & services. To add another diffuser, close the AromaTech app, check Bluetooth range, and try again in a minute.",
       "not_supported": "That device is not an AromaTech Ambience"
     }
   },

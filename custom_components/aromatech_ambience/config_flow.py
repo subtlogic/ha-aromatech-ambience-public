@@ -99,7 +99,9 @@ class AmbienceConfigFlow(ConfigFlow, domain=DOMAIN):
             if info.address not in current and _is_ambience(info.name)
         }
         if not devices:
-            return self.async_abort(reason="no_devices_found")
+            return self.async_abort(
+                reason="no_new_devices_found" if current else "no_devices_found"
+            )
 
         return self.async_show_form(
             step_id="user",

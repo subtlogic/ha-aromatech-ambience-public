@@ -84,6 +84,46 @@ def load_flow():
 
 
 @unittest.skipUnless(vol is not None, "voluptuous unavailable; run dependency-equipped form lane")
+class DiscoveryFlowTest(unittest.IsolatedAsyncioTestCase):
+    async def result(self, current, advertisements):
+        module = load_flow()
+        flow = module.AmbienceConfigFlow()
+        flow.hass = object()
+        flow._async_current_ids = lambda: current
+        module.bluetooth.async_discovered_service_info = lambda hass: [
+            types.SimpleNamespace(address=address, name=name)
+            for address, name in advertisements
+        ]
+        return await flow.async_step_user()
+
+    async def test_first_setup_without_advertisements(self):
+        result = await self.result(set(), [])
+        self.assertEqual(result, {"type": "abort", "reason": "no_devices_found"})
+
+    async def test_existing_entry_without_recent_advertisements(self):
+        result = await self.result({"existing"}, [])
+        self.assertEqual(result, {"type": "abort", "reason": "no_new_devices_found"})
+
+    async def test_only_configured_diffuser_is_excluded(self):
+        result = await self.result({"existing"}, [("existing", "Ambience")])
+        self.assertEqual(result["reason"], "no_new_devices_found")
+
+    async def test_second_diffuser_remains_selectable(self):
+        result = await self.result({"existing"}, [
+            ("existing", "Ambience"), ("new", "Ambience Two"), ("other", "Other device")])
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(result["data_schema"]({"address": "new"}), {"address": "new"})
+        for address in ("existing", "other"):
+            with self.assertRaises(vol.Invalid):
+                result["data_schema"]({"address": address})
+
+    async def test_first_diffuser_remains_selectable(self):
+        result = await self.result(set(), [("new", "Ambience")])
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(result["data_schema"]({"address": "new"}), {"address": "new"})
+
+
+@unittest.skipUnless(vol is not None, "voluptuous unavailable; run dependency-equipped form lane")
 class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.module = load_flow()

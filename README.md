@@ -93,10 +93,19 @@ see the [Bubble dashboard and management popup](examples/README.md#bubble-dashbo
 
 ### HACS
 
-1. HACS → ⋮ → **Custom repositories** → add
-   `https://github.com/subtlogic/ha-aromatech-ambience-public`, category
-   **Integration**.
-2. Install **AromaTech Ambience** and restart Home Assistant.
+1. Open **HACS** and search for **AromaTech Ambience**.
+2. Open the result, download the integration, and restart Home Assistant.
+3. Follow [Setup](#setup) below if this is your first installation.
+
+AromaTech Ambience is included in the HACS default catalog. If the listing has
+not appeared in your local catalog yet, you can use the fallback: HACS → ⋮ →
+**Custom repositories**, add
+`https://github.com/subtlogic/ha-aromatech-ambience-public` with category
+**Integration**, then download it and restart Home Assistant.
+
+**Already installed through a custom repository?** Keep your existing installation
+and integration entry. Catalog inclusion does not require removing, reinstalling
+or adding the diffuser again. Continue updating through HACS as usual.
 
 ### Manual
 
@@ -105,12 +114,23 @@ Copy `custom_components/aromatech_ambience` into your
 
 ## Setup
 
-The diffuser is discovered automatically when a Bluetooth adapter or proxy
-hears it. You can also add it from **Settings → Devices & services → Add
-integration → AromaTech Ambience**.
+For a new diffuser, discovery appears when a Bluetooth adapter or proxy hears
+it. You can also add it from **Settings → Devices & services → Add integration →
+AromaTech Ambience**. If Ambience is already listed under Devices & services,
+open that existing entry to use its controls or Configure options.
 
 The Ambience advertises intermittently. If it is not found, wait a minute and
 make sure it is in range of an adapter or proxy.
+
+Setup excludes diffusers that are already configured. If you already have an
+entry and no additional diffuser is found, setup explains that an integration
+is already configured and directs you to **Settings → Devices & services**.
+This does not report the connection health of that existing entry.
+
+In 0.6.4 and earlier, this case used the message **“No Ambience diffuser was heard
+recently”**, which could be misleading. If your existing entry is working, close
+the Add integration dialog and keep using it. For a genuinely new diffuser, close
+the AromaTech app, check Bluetooth adapter/proxy range, wait a minute and retry.
 
 ### Options
 
