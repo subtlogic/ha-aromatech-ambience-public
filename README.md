@@ -25,10 +25,11 @@ optional diagnostics, disabled by default for new entity registrations. Existing
 entities keep their IDs and enabled/disabled choices; upgrades do not remove them.
 
 See the [changelog](CHANGELOG.md) for release changes.
-Take a Home Assistant backup before upgrading. The inventory format retains
-accounting checkpoints and now permits bottles with unknown tare. Returning to
-b5 or earlier requires the matching pre-upgrade inventory backup if new default-rate scents or unweighed
-bottles were created; b4 and earlier cannot read the continuous-counter fill format
+Take a Home Assistant backup before upgrading. Version 0.7.0 keeps the inventory
+storage format unchanged: 0.6.5 can still read the saved bottles, fills and
+measurements. Accounting checkpoints and unknown bottle tare remain supported.
+Returning to b5 or earlier requires the matching pre-upgrade inventory backup if
+new default-rate scents or unweighed bottles were created; b4 and earlier cannot read the continuous-counter fill format
 at all. Redownloading older code alone is not a safe rollback. Do not delete the
 integration to work around a storage error.
 
@@ -39,7 +40,7 @@ Firmware discovery and OTA are not included.
 > Not affiliated with or endorsed by AromaTech. "AromaTech" and "Ambience" are
 > used only to identify the supported hardware.
 
-<img src="https://raw.githubusercontent.com/subtlogic/ha-aromatech-ambience-public/main/examples/images/dashboard-popup.png" alt="Current AromaTech Ambience Bubble dashboard with estimated oil remaining" width="320">
+<img src="https://raw.githubusercontent.com/subtlogic/ha-aromatech-ambience-public/main/examples/images/dashboard-popup.png" alt="AromaTech Ambience Bubble popup with installed bottle, oil and days remaining, refill status and connection health" width="320">
 
 ## Why a separate integration
 
@@ -77,6 +78,7 @@ Oil balance, days, scent/bottle, refill status and connection health stay enable
 | Remaining percentage | sensor | Estimated current mass relative to the fill's initial mass |
 | Daily grams / days remaining | sensor | Conditional forecast from the recurring weekly schedule and reported timings |
 | Refill status | sensor | Weighing/calibration needs, refill soon, low or estimated depleted |
+| Acknowledge refill alert | button | Acknowledge the current alert, including while Bluetooth is offline |
 
 Bottle management and forecasts use the local inventory. Multi-slot and minute-valued
 schedules remain readable; edits to them, including intensity changes, require the AromaTech app.
@@ -86,8 +88,9 @@ up to three times. If the device still holds the old value, the action fails
 with an error rather than reporting success.
 
 See [examples](examples/README.md) for the dashboard card above, the device
-page, and ready-to-paste automation ideas. For scent/bottle controls,
-see the [Bubble dashboard and management popup](examples/README.md#bubble-dashboard-and-bottle-management).
+page, and ready-to-paste automation ideas. The
+[Bubble dashboard](examples/README.md#bubble-dashboard) shows bottle status;
+bottle changes and weighing live on the device's **Configure** menu.
 
 ## Installation
 
@@ -134,9 +137,19 @@ the AromaTech app, check Bluetooth adapter/proxy range, wait a minute and retry.
 
 ### Options
 
-Open the integration's **Configure** options menu for **Settings** and native
-scent/bottle management forms. Inventory changes return to the menu and do not
-reload the integration. Names plus ID suffixes distinguish similarly named items.
+Open the integration's **Configure** options menu for four choices:
+
+- **New or refilled bottle**: choose whether you refilled the installed bottle,
+  installed a new one, or put back a stored bottle, then complete one form.
+- **Weigh bottle**: record the current weight and an optional weight after refill,
+  then choose whether to accept a suggested consumption rate.
+- **Manage scents & bottles**: edit names, tare or scent defaults, archive or
+  restore bottles, and confirm permanent deletions.
+- **Settings**: adjust heartbeat, light compatibility and refill notifications.
+
+Inventory changes preserve your settings without reloading the integration.
+Names plus ID suffixes distinguish similarly named items. The device page also
+has an **Acknowledge refill alert** button, usable while Bluetooth is offline.
 
 **Heartbeat interval** (default 300 s, range 30–3600 s). Each poll connects,
 sends a time sync, reads the device's full state and disconnects. Shorter
@@ -219,12 +232,26 @@ HA-originated level-5 write was confirmed by an independent device poll on the
 tested unit, with all other schedule fields unchanged and the original intensity
 successfully restored. See the validation document for scope and limitations.
 
-Use **Add scent**, **Add bottle**, then **Install bottle** in the integration
-options. Before installing or storing a bottle, turn **Scenting off** yourself;
-the operation requires a fresh power-off observation. Inventory actions do not
-automatically change the diffuser's power. Weigh close to submitting **Weigh
-bottle**. See [Bottle management](docs/BOTTLES.md) for all forms, history,
-calibration, corrections and uncertainty.
+Use **New or refilled bottle** in the integration options. Pick an existing scent
+or type a new name; matching names reuse the existing rate. Choose a starting
+amount for a new or refilled bottle, or select a stored bottle to resume its
+balance. For a refill, enter the total oil now in the bottle, including what was
+left. **Scenting does not need to be off** for bottle changes, and a failed
+Bluetooth refresh does not block them. Inventory actions do not change the
+diffuser's power.
+
+Use **Weigh bottle** close to taking the measurement. Enter the bottle-plus-oil
+weight before refilling and, if you top up with the same scent, the weight after
+refill. A known empty-bottle weight and a fresh complete Bluetooth report are
+required. Tick **This fixes a wrong entry** for a correction; corrections cannot
+also record a refill.
+
+The result shows the balance before and after weighing and, when possible, a
+suggested rate. Check **Use the new rate** to accept it; otherwise the rate stays
+the same. The weighing and any refill are already saved, even if you close the
+result screen. Suggestions are marked rough for a nominal starting amount,
+untracked time or little oil used. A newer weighing prevents acceptance of an
+older result. See [Bottle management](docs/BOTTLES.md) for details and history.
 
 Lifetime counters continue across swaps. Each fill receives only newly estimated
 usage while its bottle is installed. A stored partially used bottle retains its
@@ -238,11 +265,12 @@ commands and accounting. Stale/offline describes communication, not diffuser pow
 An unexpected external settings change records an uncertain boundary rather than
 inventing its timestamp; known command boundaries can produce auditable adjustments.
 
-New scents use a provisional 0.004 g per 5 seconds unless both custom rate fields
-are supplied. Existing scents and fills are not repriced on upgrade. A scent may
-also have a rate learned from covered weighings. Each fill retains its own
-rate; editing the scent default affects future fills. Reusing a scent rate and
-scaling it across intensity levels are assumptions.
+New scents use a provisional 0.004 g per 5 seconds. A rate changes only when you
+accept a weighing suggestion or edit the scent's default in **Manage scents &
+bottles**. Accepting updates the scent and the bottle's current fill when it uses
+the same scent, including a new fill just started by weigh-then-refill. Editing a
+scent default applies to future fills. Existing consumption is never repriced.
+Reusing a scent rate and scaling it across intensity levels are assumptions.
 
 Brief gaps can retain a bounded remaining-mass range: possible unobserved loss
 is at most unknown seconds multiplied by the fill's grams-per-active-second
@@ -275,8 +303,9 @@ usually what it takes to tell an ignored write from one that was never sent.
 The device address is redacted.
 
 Device controls show as unavailable until the first successful poll. Restored
-usage totals remain readable while Bluetooth is unavailable. A miss at boot is
-normal; the integration retries on the next heartbeat.
+usage totals remain readable and the refill-alert acknowledgement button remains
+usable while Bluetooth is unavailable. A miss at boot is normal; the integration
+retries on the next heartbeat.
 
 ## Limitations
 

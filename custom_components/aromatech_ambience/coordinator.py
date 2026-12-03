@@ -280,16 +280,14 @@ class AmbienceCoordinator(DataUpdateCoordinator[p.State]):
         manager = self.inventory_manager
         if manager is None:
             raise HomeAssistantError("Bottle inventory is not loaded")
-        if action in ("install_bottle", "store_bottle", "record_weight", "correct_weight"):
+        if action in ("install_bottle", "store_bottle", "start_bottle", "record_weight", "correct_weight"):
             await self.async_refresh()
         # All actions, including rate edits, settle old usage before any ownership
         # or mass anchor changes. The timer and BLE commands share this lock.
         async with self._lock:
-            if action in ("install_bottle", "store_bottle", "record_weight", "correct_weight"):
+            if action in ("record_weight", "correct_weight"):
                 if not self.last_update_success or self._last_observation_at is None:
                     raise HomeAssistantError("A fresh complete device report is required")
-                if action in ("install_bottle", "store_bottle") and self.data.power is not False:
-                    raise HomeAssistantError("Turn scenting off before installing or storing a bottle")
             self._advance_estimates()
             await self._flush_inventory()
             result = await manager.execute(action, **fields)

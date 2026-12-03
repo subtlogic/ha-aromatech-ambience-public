@@ -2,11 +2,12 @@
 import asyncio
 from datetime import datetime, time, timezone
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).parents[1] / "custom_components/aromatech_ambience"
 
@@ -21,6 +22,10 @@ class Entity:
     def __init__(self, coordinator, key):
         self.coordinator = coordinator
         self.key = key
+        if hasattr(coordinator, "address"):
+            self._attr_unique_id = f"{coordinator.address}_{key}"
+
+    unique_id = property(lambda self: getattr(self, "_attr_unique_id", None))
 
     @property
     def available(self):
@@ -153,10 +158,37 @@ class EntityTests(unittest.TestCase):
         with patch.dict(sys.modules, {"homeassistant.helpers": helpers}):
             asyncio.run(self.button.async_setup_entry(hass, entry, added.extend))
             self.assertEqual(removed, ["button.legacy_full_day"])
-            self.assertEqual(added, [])
+            self.assertEqual([entity.unique_id for entity in added], ["test-address_acknowledge_refill"])
+            added.clear()
             registry.async_get = lambda entity_id: types.SimpleNamespace(config_entry_id="different-entry")
             asyncio.run(self.button.async_setup_entry(hass, entry, added.extend))
             self.assertEqual(len(removed), 1)
+            self.assertEqual([entity.unique_id for entity in added], ["test-address_acknowledge_refill"])
+
+    def test_acknowledge_button_is_added_and_calls_coordinator(self):
+        added, removed = [], []
+        registry = types.SimpleNamespace(
+            async_get_entity_id=lambda *args: None,
+            async_get=lambda entity_id: None,
+            async_remove=removed.append)
+        helpers = mod("homeassistant.helpers", entity_registry=types.SimpleNamespace(async_get=lambda hass: registry))
+        coordinator = types.SimpleNamespace(address="test-address", last_update_success=True,
+                                            async_acknowledge_refill=AsyncMock())
+        hass = types.SimpleNamespace(data={"aromatech_ambience": {"entry1": coordinator}})
+        entry = types.SimpleNamespace(entry_id="entry1")
+        with patch.dict(sys.modules, {"homeassistant.helpers": helpers}):
+            asyncio.run(self.button.async_setup_entry(hass, entry, added.extend))
+        self.assertEqual(removed, [])
+        self.assertEqual([entity.unique_id for entity in added], [f"{coordinator.address}_acknowledge_refill"])
+        self.assertIsInstance(added[0], self.button.AmbienceAcknowledgeRefillButton)
+        self.assertEqual(added[0]._attr_translation_key, "acknowledge_refill")
+        strings = json.loads((ROOT / "strings.json").read_text())
+        self.assertEqual(strings["entity"]["button"]["acknowledge_refill"]["name"], "Acknowledge refill alert")
+        coordinator.last_update_success = False
+        with patch.object(Entity, "available", property(lambda entity: entity.coordinator.last_update_success)):
+            self.assertTrue(added[0].available)
+        asyncio.run(added[0].async_press())
+        coordinator.async_acknowledge_refill.assert_awaited_once_with()
 
     def test_minutes_display_and_unique_id_preserved_but_only_whole_hours_written(self):
         self.coordinator.data.start_hour = 8
@@ -227,6 +259,10 @@ class EntityTests(unittest.TestCase):
         self.assertEqual(oil.native_value, 50)
         inventory.execute("store_bottle", now)
         self.assertIsNone(oil.native_value)  # Never falls back to stale alpha mass.
+
+    def test_bottle_oil_percent_displays_whole_percent(self):
+        sensor = self.sensor.AmbienceBottle(self.coordinator, "remaining_percent")
+        self.assertEqual(sensor._attr_suggested_display_precision, 0)
 
     def test_bottle_sensor_exposes_uncertainty_without_history_recorder_payload(self):
         inventory = self.inventory.Inventory()

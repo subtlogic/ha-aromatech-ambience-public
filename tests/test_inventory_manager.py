@@ -485,6 +485,61 @@ class TestInventoryManager(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(fills[0]['consumed_g'], .3)
         self.assertAlmostEqual(fills[1]['consumed_g'], .5)
 
+    async def test_export_suggestions_use_two_weighings_without_mutating_storage(self):
+        await self.populate()
+        await self.manager.execute('record_weight', bottle_id=self.bottle, gross_g=120)
+        self.manager.add_usage(5, 50, 0)
+        self.now += timedelta(minutes=5)
+        await self.manager.execute('record_weight', bottle_id=self.bottle, gross_g=110)
+        stored = deepcopy(self.saved)
+        ledger = self.manager.inventory.to_dict()
+        suggestion = self.manager.export()['rate_suggestions'][self.fill()['id']]
+        self.assertAlmostEqual(suggestion['suggested_rate_g_per_second'], .2)
+        self.assertEqual(suggestion['measurement_id'], self.fill()['measurements'][-1]['id'])
+        self.assertEqual(self.manager.inventory.to_dict(), ledger)
+        self.assertEqual(self.saved, stored)
+        self.assertNotIn('rate_suggestions', stored)
+
+    async def test_export_covers_only_last_two_fills_of_every_bottle(self):
+        await self.populate()
+        self.manager.add_usage(5, 50, 0)
+        await self.manager.execute('record_weight', bottle_id=self.bottle, gross_g=110,
+                                   refill_gross_g=120)
+        first = self.manager.inventory.bottles[self.bottle]['fills'][0]['id']
+        self.assertIn(first, self.manager.export()['rate_suggestions'])
+        self.assertNotIn(self.fill()['id'], self.manager.export()['rate_suggestions'])
+        self.manager.add_usage(5, 50, 0)
+        await self.manager.execute('record_weight', bottle_id=self.bottle, gross_g=110,
+                                   refill_gross_g=120)
+        second = self.manager.inventory.bottles[self.bottle]['fills'][-2]['id']
+        await self.manager.execute('start_bottle', mode='new', scent_id=self.scent)
+        self.assertEqual(set(self.manager.export()['rate_suggestions']), {second})
+
+    async def test_export_omits_fills_without_a_suggestion(self):
+        await self.populate()
+        self.assertEqual(self.manager.export()['rate_suggestions'], {})
+        await self.manager.execute('record_weight', bottle_id=self.bottle, gross_g=120)
+        self.assertEqual(self.manager.export()['rate_suggestions'], {})
+
+    async def test_weigh_then_refill_audit_describes_the_weighed_fill(self):
+        await self.populate(oil=100)
+        await self.manager.execute('edit_bottle', bottle_id=self.bottle, empty_g=20)
+        old_fill = self.fill()['id']
+        self.manager.add_usage(5, 50, 0)
+        await self.manager.execute('record_weight', gross_g=110, refill_gross_g=160)
+        audit = self.manager.audit[-1]
+        self.assertEqual(audit['measured_remaining_g'], 90)
+        self.assertAlmostEqual(audit['remaining_adjustment_g'], -5)
+        self.assertEqual(audit['previous_remaining_g'], 95)
+        self.assertEqual(audit['fill_id'], old_fill)
+        self.assertEqual(audit['bottle_id'], self.bottle)
+        self.assertEqual(self.saved['audit'][-1], audit)
+        old, new = self.manager.inventory.bottles[self.bottle]['fills']
+        self.assertEqual(old['remaining_g'], 90)
+        self.assertEqual(old['consumed_g'], 5)
+        self.assertEqual(new['remaining_g'], 140)
+        self.assertEqual(new['consumed_g'], 0)
+
     async def test_weighing_signed_adjustment_is_audited_without_repricing_usage(self):
         await self.populate()
         self.manager.add_usage(2, 10, 0)

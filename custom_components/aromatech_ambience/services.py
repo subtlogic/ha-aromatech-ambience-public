@@ -110,9 +110,10 @@ def _setup_inventory_services(hass, entry):
         await _coordinator(hass, call.data["config_entry_id"]).async_acknowledge_refill()
 
     fields = {**entry, vol.Required("action"): vol.In(tuple(Inventory._FIELDS))}
-    for name in ("name", "brand", "notes", "scent_id", "bottle_id", "reason"):
+    for name in ("name", "brand", "notes", "scent_id", "bottle_id", "reason",
+                 "mode", "scent_name", "fill_id", "measurement_id"):
         fields[vol.Optional(name)] = cv.string
-    for name in ("empty_g", "gross_g", "oil_g", "grams_per_spray", "spray_seconds"):
+    for name in ("empty_g", "gross_g", "oil_g", "grams_per_spray", "spray_seconds", "refill_gross_g"):
         fields[vol.Optional(name)] = grams
     for name in ("archived", "confirm"):
         fields[vol.Optional(name)] = cv.boolean

@@ -69,18 +69,36 @@ manage_inventory:
             - edit_scent
             - delete_scent
             - add_bottle
+            - start_bottle
             - edit_bottle
             - install_bottle
             - store_bottle
             - refill_bottle
             - record_weight
+            - accept_rate
             - correct_weight
             - archive_bottle
             - delete_bottle
+    mode:
+      selector:
+        select:
+          options:
+            - new
+            - refill
+            - resume
+    scent_name:
+      selector:
+        text:
     scent_id:
       selector:
         text:
     bottle_id:
+      selector:
+        text:
+    fill_id:
+      selector:
+        text:
+    measurement_id:
       selector:
         text:
     name:
@@ -105,6 +123,14 @@ manage_inventory:
           unit_of_measurement: g
           mode: box
     gross_g:
+      selector:
+        number:
+          min: 0
+          max: 10000
+          step: 0.01
+          unit_of_measurement: g
+          mode: box
+    refill_gross_g:
       selector:
         number:
           min: 0

@@ -1,7 +1,7 @@
 """Per-diffuser bottle ledger and conditional weekly consumption forecasts.
 
 No Home Assistant or BLE dependencies. The caller serializes mutations and
-supplies fresh observations for swaps/weighing. Rates price future usage only;
+supplies fresh observations for weighing. Rates price future usage only;
 stored balances are never recomputed from lifetime counts and a newer rate.
 """
 from __future__ import annotations
@@ -15,6 +15,8 @@ from uuid import uuid4
 DEFAULT_GRAMS_PER_SPRAY = 0.004
 DEFAULT_SPRAY_SECONDS = 5.0
 DEFAULT_OIL_G = 60.0
+ROUGH_UNTRACKED_SHARE = 0.10
+ROUGH_MIN_LOSS_G = 5.0
 
 
 def _number(value, *, positive=False, maximum=None):
@@ -151,11 +153,13 @@ class Inventory:
         "edit_scent": {"scent_id", "name", "brand", "notes", "grams_per_spray", "spray_seconds"},
         "delete_scent": {"scent_id", "confirm"},
         "add_bottle": {"name", "notes", "empty_g", "scent_id", "gross_g", "oil_g"},
+        "start_bottle": {"mode", "scent_id", "scent_name", "bottle_id", "name", "empty_g", "oil_g", "gross_g"},
         "edit_bottle": {"bottle_id", "name", "notes", "empty_g"},
         "install_bottle": {"bottle_id"},
         "store_bottle": {"bottle_id"},
         "refill_bottle": {"bottle_id", "scent_id", "gross_g", "oil_g"},
-        "record_weight": {"bottle_id", "gross_g"},
+        "record_weight": {"bottle_id", "gross_g", "refill_gross_g"},
+        "accept_rate": {"bottle_id", "fill_id", "measurement_id"},
         "correct_weight": {"bottle_id", "gross_g", "reason"},
         "archive_bottle": {"bottle_id", "archived"},
         "delete_bottle": {"bottle_id", "confirm"},
@@ -171,7 +175,7 @@ class Inventory:
     def execute(self, action, now, **fields):
         """Validate and commit a whole operation, or leave all state unchanged.
 
-        Install/store require fresh power-off confirmation at the HA boundary.
+        Bottle changes settle usage at the HA boundary without a power-off gate.
         Weight checkpoints must accompany a fresh complete observation there.
         """
         if not isinstance(action, str) or action not in self._FIELDS or set(fields) - self._FIELDS[action]:
@@ -186,13 +190,43 @@ class Inventory:
             raise ValueError(f"Missing or unknown inventory field: {err.args[0]}") from err
         except (TypeError, OverflowError) as err:
             raise ValueError("Invalid inventory field value") from err
-        if action == "install_bottle":
+        if action in ("install_bottle", "start_bottle"):
             candidate.initialized = True
         candidate._last_action_at = stamp
         self.__dict__.update(candidate.__dict__)
         return result
 
     def _execute(self, action, stamp, fields):
+        if action == "start_bottle":
+            mode = fields["mode"]
+            if mode == "resume":
+                return self._execute("install_bottle", stamp, {"bottle_id": fields["bottle_id"]})
+            if mode not in ("new", "refill"):
+                raise ValueError("Unknown start_bottle mode")
+            if mode == "refill" and self.active_bottle_id is None:
+                raise ValueError("No bottle is installed")
+            if ("scent_id" in fields) == ("scent_name" in fields):
+                raise ValueError("Supply exactly one of scent_id or scent_name")
+            if "scent_id" in fields:
+                scent_id = fields["scent_id"]
+            else:
+                name = _name(fields["scent_name"])
+                scent_id = next((ident for ident, scent in self.scents.items()
+                                 if scent["name"].strip().casefold() == name.casefold()), None)
+                if scent_id is None:
+                    scent_id = self._execute("add_scent", stamp, {"name": name})
+            amounts = {key: fields[key] for key in ("oil_g", "gross_g") if key in fields}
+            if mode == "refill":
+                return self._execute("refill_bottle", stamp, {
+                    "bottle_id": self.active_bottle_id, "scent_id": scent_id, **amounts})
+            details = {key: fields[key] for key in ("name", "empty_g") if key in fields}
+            if "name" not in details:
+                count = sum(any(fill["scent_id"] == scent_id for fill in bottle["fills"])
+                            for bottle in self.bottles.values())
+                details["name"] = f"{self.scents[scent_id]['name']} bottle {count + 1}"
+            bottle_id = self._execute("add_bottle", stamp, {
+                "scent_id": scent_id, **amounts, **details})
+            return self._execute("install_bottle", stamp, {"bottle_id": bottle_id})
         if action == "add_scent":
             default_rate = "grams_per_spray" not in fields and "spray_seconds" not in fields
             if default_rate:
@@ -257,11 +291,36 @@ class Inventory:
             fill["checkpoint"] = None
             self.active_bottle_id = None
         elif action == "refill_bottle":
-            if active:
-                raise ValueError("Store the bottle before refilling it")
             bottle["fills"].append(self._new_fill(fields, bottle["empty_g"], stamp))
+        elif action == "accept_rate":
+            weighed_fill = next((item for item in bottle["fills"]
+                                if item["id"] == fields["fill_id"]), None)
+            if weighed_fill is None:
+                raise ValueError("Unknown fill")
+            measurements = weighed_fill["measurements"]
+            if not measurements:
+                raise ValueError("No rate suggestion for this weighing")
+            if fields["measurement_id"] != measurements[-1]["id"]:
+                raise ValueError("A newer weighing replaced this suggestion")
+            suggestion = self.rate_suggestion(bottle_id, weighed_fill["id"])
+            if suggestion is None:
+                raise ValueError("No rate suggestion for this weighing")
+            rate = _number(suggestion["suggested_rate_g_per_second"], positive=True)
+            scent = self.scents[weighed_fill["scent_id"]]
+            scent.update(rate_g_per_second=rate, rate_source="learned",
+                         grams_per_spray=None, spray_seconds=None)
+            if fill["scent_id"] == weighed_fill["scent_id"]:
+                fill.update(rate_g_per_second=rate, rate_source="learned")
+                if fill["id"] == weighed_fill["id"]:
+                    fill["rate_inherited"] = False
         elif action in ("record_weight", "correct_weight"):
             self._weigh(bottle, fill, fields, stamp, correction=action == "correct_weight", active=active)
+            if "refill_gross_g" in fields:
+                after = _number(fields["refill_gross_g"], maximum=10000)
+                if after <= fields["gross_g"]:
+                    raise ValueError("Weight after refill must be greater than the weight before")
+                bottle["fills"].append(self._new_fill(
+                    {"scent_id": fill["scent_id"], "gross_g": after}, bottle["empty_g"], stamp))
         elif action == "archive_bottle":
             archived = _bool(fields["archived"])
             if active and archived:
@@ -283,13 +342,19 @@ class Inventory:
             fields = {**fields, "oil_g": DEFAULT_OIL_G}
         net = _net(fields, tare)
         scent = self.scents[scent_id]
-        return {"id": _id(), "scent_id": scent_id, "created_at": stamp,
+        fill = {"id": _id(), "scent_id": scent_id, "created_at": stamp,
                 "initial_g": net, "remaining_g": net, "balance_g": net, "cycles": 0.0,
                 "active_seconds": 0.0, "unknown_seconds": 0.0, "consumed_g": 0.0,
                 "mass_confident": True, "measurements": [], "checkpoint": None,
                 "uncertainty_g": 0.0, "uncertainty_upper_g": 0.0, "unbounded_unknown": False,
                 "rate_g_per_second": scent["rate_g_per_second"],
                 "rate_source": scent["rate_source"], "rate_inherited": True}
+        if "gross_g" in fields:
+            fill["measurements"].append({
+                "id": _id(), "at": stamp, "kind": "weight", "reason": "",
+                "gross_g": float(fields["gross_g"]), "empty_g": tare, "net_g": net,
+                "cycles": 0.0, "active_seconds": 0.0, "unknown_seconds": 0.0})
+        return fill
 
     def _weigh(self, bottle, fill, fields, stamp, *, correction, active):
         net = _net(fields, bottle["empty_g"])
@@ -299,25 +364,55 @@ class Inventory:
                        "empty_g": bottle["empty_g"], "net_g": net,
                        "cycles": fill["cycles"], "active_seconds": fill["active_seconds"],
                        "unknown_seconds": fill["unknown_seconds"]}
-        previous = fill["checkpoint"]
-        if active and not correction and previous:
-            seconds = fill["active_seconds"] - previous["active_seconds"]
-            loss = previous["net_g"] - net
-            if seconds > 0 and loss > 0 and fill["unknown_seconds"] == previous["unknown_seconds"]:
-                rate = _number(loss / seconds, positive=True)
-                scent = self.scents[fill["scent_id"]]
-                scent.update(rate_g_per_second=rate, rate_source="learned",
-                             grams_per_spray=None, spray_seconds=None)
-                fill.update(rate_g_per_second=rate, rate_source="learned", rate_inherited=False)
         fill["measurements"].append(measurement)
         fill["remaining_g"] = fill["balance_g"] = net
         fill["mass_confident"] = True
         fill["uncertainty_g"] = fill["uncertainty_upper_g"] = 0.0
         fill["unbounded_unknown"] = False
-        # Corrections never create a learning baseline, even for the next weigh.
-        fill["checkpoint"] = None if correction or not active else {
-            "measurement_id": measurement["id"], "net_g": net,
-            "active_seconds": fill["active_seconds"], "unknown_seconds": fill["unknown_seconds"]}
+        # Keep the legacy key for rollback; rates now change only on acceptance.
+        fill["checkpoint"] = None
+
+    def rate_suggestion(self, bottle_id=None, fill_id=None, *, unbounded_gap=False) -> dict | None:
+        """Read a suggestion from weighing history without changing the ledger.
+
+        Pass unbounded_gap from before the weighing, which clears uncertainty.
+        """
+        bottle = self.bottles.get(self.active_bottle_id if bottle_id is None else bottle_id)
+        if bottle is None:
+            return None
+        fill = (bottle["fills"][-1] if fill_id is None else
+                next((item for item in bottle["fills"] if item["id"] == fill_id), None))
+        if fill is None or not fill["measurements"]:
+            return None
+        measurements = fill["measurements"]
+        latest = measurements[-1]
+        if latest["kind"] != "weight":
+            return None
+        nominal = len(measurements) == 1
+        if nominal:
+            baseline = {"net_g": fill["initial_g"], "active_seconds": 0.0,
+                        "unknown_seconds": 0.0, "at": fill["created_at"]}
+        else:
+            baseline = measurements[-2]
+            if baseline["kind"] != "weight" or baseline["empty_g"] != latest["empty_g"]:
+                return None
+        loss = baseline["net_g"] - latest["net_g"]
+        seconds = latest["active_seconds"] - baseline["active_seconds"]
+        if loss <= 0 or seconds <= 0:
+            return None
+        wall = (datetime.fromisoformat(latest["at"]) - datetime.fromisoformat(baseline["at"])).total_seconds()
+        rough = ["nominal_baseline"] if nominal else []
+        if unbounded_gap or (wall > 0 and
+                (latest["unknown_seconds"] - baseline["unknown_seconds"]) / wall > ROUGH_UNTRACKED_SHARE):
+            rough.append("untracked_time")
+        if loss < ROUGH_MIN_LOSS_G:
+            rough.append("small_loss")
+        suggested = loss / seconds
+        current = fill["rate_g_per_second"]
+        return {"fill_id": fill["id"], "measurement_id": latest["id"],
+                "current_rate_g_per_second": current, "suggested_rate_g_per_second": suggested,
+                "change_percent": (suggested / current - 1) * 100 if current is not None else None,
+                "loss_g": loss, "active_seconds": seconds, "rough": rough}
 
     def apply_usage(self, cycles, active_seconds, unknown_seconds, uncertain_active_seconds=0):
         """Apply newly observed deltas exactly once; reads never call this."""

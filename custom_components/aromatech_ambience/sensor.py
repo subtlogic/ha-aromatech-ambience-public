@@ -203,6 +203,8 @@ class AmbienceBottle(AmbienceEntity, SensorEntity):
             self._attr_entity_registry_enabled_default = False
         if key in ("fill_consumed_g", "rate_mg_per_second"):
             self._attr_suggested_display_precision = 3
+        elif key == "remaining_percent":
+            self._attr_suggested_display_precision = 0
 
     @property
     def available(self):

@@ -73,6 +73,11 @@
       "schedule_end": {
         "name": "Schedule to"
       }
+    },
+    "button": {
+      "acknowledge_refill": {
+        "name": "Acknowledge refill alert"
+      }
     }
   },
   "options": {
@@ -80,20 +85,10 @@
       "init": {
         "title": "Ambience options",
         "menu_options": {
-          "settings": "Settings",
-          "add_scent": "Add scent",
-          "edit_scent": "Edit scent",
-          "delete_scent": "Delete scent",
-          "add_bottle": "Add bottle",
-          "edit_bottle": "Edit bottle",
-          "install_bottle": "Install bottle",
-          "store_bottle": "Store active bottle",
+          "start_bottle": "New or refilled bottle",
           "record_weight": "Weigh bottle",
-          "correct_weight": "Correct a measurement",
-          "refill_bottle": "Refill or change scent",
-          "archive_bottle": "Archive or restore bottle",
-          "delete_bottle": "Permanently delete bottle",
-          "acknowledge": "Acknowledge refill alert"
+          "manage": "Manage scents & bottles",
+          "settings": "Settings"
         }
       },
       "settings": {
@@ -107,17 +102,6 @@
           "app_light_compatibility": "AromaTech app light compatibility"
         },
         "description": "Choose how often to poll the diffuser. Each poll briefly occupies a Bluetooth connection. App light compatibility defaults off. When enabled, light commands replace brightness or RGB channel value 14 with 15 to work around the app showing Off. Repairing stored colour may briefly select Custom before returning to the requested preset. Enabling this option alone does not change the light. Forecasts assume the recurring weekly schedule continues. Notifications default off and never stop the diffuser. Low-oil threshold must be greater than the depleted threshold."
-      },
-      "add_scent": {
-        "title": "Add scent",
-        "description": "Enter a scent name to use the approximate default of 4 mg per 5 seconds of spraying. Optionally enter both custom rate fields. Oil and device differences affect actual consumption; later eligible weighings can refine the rate.",
-        "data": {
-          "name": "Name",
-          "brand": "Brand",
-          "notes": "Notes",
-          "grams_per_spray": "Provisional grams per spray",
-          "spray_seconds": "Reference spray duration (seconds)"
-        }
       },
       "edit_scent": {
         "title": "Edit scent",
@@ -139,19 +123,6 @@
           "confirm": "Confirm permanent deletion"
         }
       },
-      "add_bottle": {
-        "title": "Add bottle",
-        "description": "Choose 30, 60 or 120 (default 60), or enter a custom amount. Presets approximate the labeled bottle size as grams of oil, not measured mass. Custom oil amount or measured gross weight overrides the preset. Gross weight requires a known empty bottle weight. Weighing improves accuracy.",
-        "data": {
-          "scent_id": "Scent",
-          "name": "Name",
-          "empty_g": "Empty bottle weight (g, optional)",
-          "notes": "Notes",
-          "oil_g": "Custom oil amount (g, optional)",
-          "gross_g": "Measured bottle plus oil weight (g, optional)",
-          "bottle_size": "Bottle size (approximate starting amount)"
-        }
-      },
       "edit_bottle": {
         "title": "Edit bottle",
         "description": "Only entered fields change. Leave unknown empty weight blank; zero means a measured zero tare. Set the actual empty bottle weight before recording gross weight, then use Weigh bottle to refresh the oil balance. Renaming preserves history.",
@@ -162,46 +133,15 @@
           "notes": "Notes"
         }
       },
-      "install_bottle": {
-        "title": "Install bottle",
-        "description": "Turn scenting off and physically install this bottle. A fresh power-off report is required. Stored balances are preserved.",
-        "data": {
-          "bottle_id": "Bottle"
-        }
-      },
-      "store_bottle": {
-        "title": "Store active bottle",
-        "description": "Turn scenting off before removing the active bottle. A fresh power-off report is required.",
-        "data": {
-          "bottle_id": "Bottle"
-        }
-      },
       "record_weight": {
         "title": "Weigh bottle",
-        "description": "Record current gross weight using the saved empty bottle weight. If it is unknown, enter it under Edit bottle first. A fresh weighing anchors remaining oil; two eligible weighings can refine the estimated consumption rate.",
+        "description": "Enter the weight before any refill, using the same cap and components each time. If you then refilled it with the same scent, also enter the weight after refill. A known empty bottle weight is required; set it in Edit bottle first. Tick the correction box only to fix a wrong entry. The weighing is saved before the result screen; the rate changes only if you accept a suggestion.",
         "data": {
           "bottle_id": "Bottle",
-          "gross_g": "Bottle plus oil weight (g)"
-        }
-      },
-      "correct_weight": {
-        "title": "Correct a measurement",
-        "description": "Enter the corrected current gross weight and a reason. The previous measurement is retained; past usage is not rewritten.",
-        "data": {
-          "bottle_id": "Bottle",
-          "gross_g": "Bottle plus oil weight (g)",
-          "reason": "Correction reason"
-        }
-      },
-      "refill_bottle": {
-        "title": "Refill or change scent",
-        "description": "Store the bottle first. Choose 30, 60 or 120 (default 60), or enter a custom amount. Presets approximate the labeled bottle size as grams of oil, not measured mass. Custom oil amount or measured gross weight overrides the preset. Gross weight requires a known empty bottle weight. Weighing improves accuracy.",
-        "data": {
-          "scent_id": "Scent",
-          "bottle_id": "Bottle",
-          "oil_g": "Custom oil amount (g, optional)",
-          "gross_g": "Measured bottle plus oil weight (g, optional)",
-          "bottle_size": "Bottle size (approximate starting amount)"
+          "gross_g": "Weight now: bottle plus oil (g)",
+          "refill_gross_g": "Weight after refill (g) — leave empty if you did not refill",
+          "correction": "This fixes a wrong entry",
+          "reason": "Correction reason (optional)"
         }
       },
       "archive_bottle": {
@@ -220,10 +160,59 @@
           "confirm": "Confirm permanent deletion"
         }
       },
-      "acknowledge": {
-        "title": "Acknowledge refill alert",
-        "description": "Acknowledge the current refill alert. This does not refill the bottle or stop scenting.",
-        "data": {}
+      "manage": {
+        "title": "Manage scents & bottles",
+        "menu_options": {
+          "edit_scent": "Edit scent",
+          "edit_bottle": "Edit bottle",
+          "archive_bottle": "Archive or restore bottle",
+          "delete_scent": "Delete scent",
+          "delete_bottle": "Permanently delete bottle"
+        }
+      },
+      "start_bottle": {
+        "title": "New or refilled bottle",
+        "menu_options": {
+          "start_refill": "I refilled the installed bottle",
+          "start_new": "I installed a new bottle",
+          "start_resume": "I put back a stored bottle"
+        }
+      },
+      "start_new": {
+        "title": "I installed a new bottle",
+        "description": "Pick a scent or type a new name. New scents start with an approximate rate of 4 mg per 5 seconds of spraying. Leave the bottle name blank to name it from the scent. Choose 30, 60 or 120 (default 60), or enter a custom amount. Presets approximate the labeled bottle size as grams of oil, not measured mass. Custom oil amount or measured gross weight overrides the preset. Gross weight requires a known empty bottle weight. Scenting does not need to be off.",
+        "data": {
+          "scent": "Scent",
+          "name": "Bottle name (optional)",
+          "empty_g": "Empty bottle weight (g, optional)",
+          "bottle_size": "Bottle size (approximate starting amount)",
+          "oil_g": "Custom oil amount (g, optional)",
+          "gross_g": "Measured bottle plus oil weight (g, optional)"
+        }
+      },
+      "start_refill": {
+        "title": "I refilled the installed bottle",
+        "description": "Enter the total oil now in the bottle, including what was left. Pick a scent or type a new name. Earlier fills stay in history. Choose 30, 60 or 120 (default 60), or enter a custom amount. Presets approximate the labeled bottle size as grams of oil, not measured mass. Custom oil amount or measured gross weight overrides the preset. Gross weight requires a known empty bottle weight. Scenting does not need to be off.",
+        "data": {
+          "scent": "Scent",
+          "bottle_size": "Bottle size (approximate starting amount)",
+          "oil_g": "Custom oil amount (g, optional)",
+          "gross_g": "Measured bottle plus oil weight (g, optional)"
+        }
+      },
+      "start_resume": {
+        "title": "I put back a stored bottle",
+        "description": "Choose the bottle you put back. Its remaining oil and history are preserved. Scenting does not need to be off.",
+        "data": {
+          "bottle_id": "Bottle"
+        }
+      },
+      "weigh_result": {
+        "title": "Weighing saved",
+        "description": "Oil balance before weighing: {before_g} g. Measured oil: {after_g} g.\n\n{refill}\n\n{suggestion}\n\nThe weighing and any refill are already saved. A new rate is applied only if you choose to use it. Closing this screen keeps the current rate.",
+        "data": {
+          "use_new_rate": "Use the new rate"
+        }
       }
     },
     "error": {
@@ -231,10 +220,21 @@
       "invalid_input": "Check the selected item and entered values.",
       "confirmation_required": "Confirm permanent deletion to continue.",
       "one_weight": "Enter either gross weight or oil mass, not both.",
-      "operation_failed": "Could not save: {error}"
+      "operation_failed": "Could not save: {error}",
+      "correction_no_refill": "A correction cannot also record a refill.",
+      "refill_not_greater": "The weight after refill must be more than the weight now.",
+      "weight_required": "Enter the weight now: bottle plus oil."
     },
     "abort": {
       "not_loaded": "This integration is not loaded. Load it before managing inventory."
+    },
+    "create_entry": {
+      "suggestion": "Estimate was {current} mg per 5 s; this weighing suggests {suggested} ({change}).",
+      "suggestion_without_current": "This weighing suggests {suggested} mg per 5 s.",
+      "rough_nominal_baseline": "Rough: the starting amount was a nominal size, not a weight.",
+      "rough_untracked_time": "Rough: part of this period was not tracked.",
+      "rough_small_loss": "Rough: little oil was used, so scale error matters.",
+      "refill": "The new fill starts with {amount} g of oil."
     }
   },
   "services": {
@@ -260,7 +260,7 @@
         },
         "days_mask": {
           "name": "Days mask",
-          "description": "Weekday bits 0\u2013127; Sunday bit 0 remains inferred. Enable separately."
+          "description": "Weekday bits 0–127; Sunday bit 0 remains inferred. Enable separately."
         },
         "enabled": {
           "name": "Enabled",
@@ -268,7 +268,7 @@
         },
         "intensity": {
           "name": "Intensity",
-          "description": "Schedule intensity, 1\u20135."
+          "description": "Schedule intensity, 1–5."
         }
       }
     },
@@ -282,7 +282,7 @@
         },
         "slot": {
           "name": "Slot",
-          "description": "One-based schedule position, 1\u20135."
+          "description": "One-based schedule position, 1–5."
         }
       }
     },
@@ -306,7 +306,7 @@
     },
     "manage_inventory": {
       "name": "Manage bottle inventory",
-      "description": "Create, name, edit, install, store, weigh, refill or archive bottles and scents. Install/store require scenting off. Metadata changes do not control the diffuser.",
+      "description": "Create, name, edit, install, store, weigh, refill or archive bottles and scents, or accept a suggested rate. Scenting does not need to be off for bottle changes. Inventory changes do not control the diffuser.",
       "fields": {
         "config_entry_id": {
           "name": "Integration entry",
@@ -367,6 +367,26 @@
         "confirm": {
           "name": "Confirm permanent deletion",
           "description": "Required for delete operations. Bottle deletion removes its fill history permanently."
+        },
+        "mode": {
+          "name": "Bottle change",
+          "description": "For start_bottle: new creates and installs a bottle, refill starts a fill on the installed bottle, and resume puts back a stored bottle."
+        },
+        "scent_name": {
+          "name": "Scent name",
+          "description": "For start_bottle in new or refill mode, supply this or scent_id. A matching name reuses the existing scent and rate; a new name creates a scent with the default rate."
+        },
+        "fill_id": {
+          "name": "Fill ID",
+          "description": "For accept_rate, the fill whose weighing produced the suggestion. Stable ID returned by List inventory."
+        },
+        "measurement_id": {
+          "name": "Measurement ID",
+          "description": "For accept_rate, the weighing shown with the suggestion. Acceptance is refused if a newer weighing replaced it."
+        },
+        "refill_gross_g": {
+          "name": "Weight after refill",
+          "description": "Optional for record_weight: grams including bottle and oil after refilling with the same scent. Must exceed gross_g, the weight before refill."
         }
       }
     },

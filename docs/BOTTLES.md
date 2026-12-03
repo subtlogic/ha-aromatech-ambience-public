@@ -5,48 +5,100 @@ the oil; a bottle is the physical container with its own tare; a fill is one
 period of oil in that bottle. Their IDs remain stable when names change. Duplicate
 names are allowed: form selectors include an ID suffix.
 
-## First setup and everyday use
+Open **Settings → Devices & services → AromaTech Ambience → Configure**.
+The menu has four entries: **New or refilled bottle**, **Weigh bottle**,
+**Manage scents & bottles**, and **Settings**. Inventory changes preserve your
+integration settings without reloading the integration.
 
-1. Open **Settings → Devices & services → AromaTech Ambience → Configure**.
-2. Choose **Add scent** and enter its name. The default estimate is **4 mg per
-   5 seconds of spraying**. Supply both custom rate fields only when you have a
-   better estimate; a rename never resets an existing rate.
-3. Choose **Add bottle**, select the scent and enter a name. Select a nominal
-   size **30 / 60 / 120** (default **60**) or a custom oil amount. The preset number
-   is used as an approximate mass in grams, even if the product is sold by volume.
-   Leave empty-bottle weight blank if unknown. For an accurate starting balance,
-   enter the actual empty-bottle weight and a gross bottle-plus-oil weight instead.
-4. Turn **Scenting off** manually before physically installing or swapping a
-   bottle. Choose **Install bottle** for the bottle now installed. Install and
-   store operations require a fresh device report confirming power off.
-5. Turn scenting back on yourself when ready. The integration does not do this
-   as part of inventory management.
+<img src="../examples/images/configure-menu.png" alt="Ambience options menu: New or refilled bottle, Weigh bottle, Manage scents & bottles, Settings" width="300">
 
-Metadata changes do not send Bluetooth commands. Install/store checks obtain a
-fresh observation; they do not switch power off for you. Inventory operations
-must save successfully before reporting success. A persistence error stays on
-the form rather than claiming the change was saved.
+## New or refilled bottle
 
-## Forms and history
+Choose what happened, then submit one form:
+
+- **I refilled the installed bottle** starts a new fill on that bottle. Pick its
+  scent or type a new name, then enter the **total oil now in the bottle**,
+  including what was left before the refill. Earlier fills stay in history.
+- **I installed a new bottle** creates and installs a bottle. Pick a scent or
+  type a new name. The bottle name is optional; leaving it blank uses the scent
+  name and a bottle number. Empty-bottle weight is optional too.
+- **I put back a stored bottle** resumes that bottle with its retained balance
+  and usage history. This choice appears only when a stored, non-archived bottle
+  is available.
+
+On first setup, the new-bottle form opens directly. A typed scent name that
+matches an existing name, ignoring case and surrounding spaces, reuses that
+scent and its rate. A new scent starts with the approximate default of **4 mg per
+5 seconds of spraying**.
+
+For new or refilled bottles, choose **30 / 60 / 120** (default **60**) or enter a
+custom oil amount. The preset number is an approximate mass in grams, even if
+the product is sold by volume. For a measured starting balance, supply a known
+empty-bottle weight and a bottle-plus-oil weight. A custom oil amount or measured
+weight overrides the preset; supply only one of those amounts. Leave unknown
+empty weight blank; zero means a measured zero tare.
+
+**Scenting does not need to be off.** Installing, storing or refilling a bottle
+never switches the diffuser's power for you. Bottle changes attempt a refresh,
+but a failed Bluetooth refresh does not block them: elapsed usage is settled
+from the running estimate before the change. The entire bottle change must save
+successfully; an error leaves the form open rather than claiming success.
+
+## Weigh bottle
+
+<img src="../examples/images/configure-weigh.png" alt="Weigh bottle form with weight now, optional weight after refill and correction fields" width="300">
+
+The installed bottle is selected by default. Weigh close to submitting the form,
+using the same cap and components each time. If the empty-bottle weight is
+unknown, enter it under **Manage scents & bottles → Edit bottle** first.
+
+Enter **Weight now: bottle plus oil (g)**. If you then top up the bottle with the
+same scent, also enter **Weight after refill (g)**. Leave the second field blank
+for a plain weighing. The after-refill weight must be greater than the weight
+before refill; otherwise neither weight is saved. With both weights, the first
+anchors the old fill's remaining oil and the second starts a new fill on the
+same installed bottle. Use **New or refilled bottle** to change scent or refill
+without a scale.
+
+To fix a wrong entry, tick **This fixes a wrong entry** and optionally give a
+reason. A correction keeps earlier measurements in history and cannot also
+record a refill. Weighings and corrections still require a fresh complete
+Bluetooth report; Scenting can be on.
+
+The result screen shows the estimated balance before weighing, the measured
+balance, and any new starting amount after a refill. When a rate suggestion is
+available, it shows the current and suggested rate in mg per five seconds, plus
+the percentage change. A scent with no current rate shows only the suggested
+figure. Suggestions carry one or more of these notes when applicable:
+
+- **Rough: the starting amount was a nominal size, not a weight.**
+- **Rough: part of this period was not tracked.** More than 10% of the time since
+  the baseline was untracked, or a restart left a gap of unknown length.
+- **Rough: little oil was used, so scale error matters.** Less than 5 g was used.
+
+Select **Use the new rate** and submit to accept it. Leave it unchecked to keep
+the current rate. Closing the result screen also keeps the current rate: the
+weighing and any refill are already saved. If another weighing happens while the
+screen is open, accepting the old suggestion is refused.
+
+## Manage scents & bottles
 
 | Form | Effect |
 |------|--------|
-| Add / Edit scent | Create a scent or change its name, brand, notes or default rate. Renaming preserves history. |
-| Delete scent | Confirm permanent deletion. A scent referenced by bottle/fill history cannot be deleted. |
-| Add / Edit bottle | Create a physical bottle or change its name, notes and tare. Changing tare without a fresh gross weight makes mass unknown. |
-| Install bottle | Make a non-archived bottle active after the power-off check. A stored partial bottle resumes with its retained balance. |
-| Store active bottle | Remove the active installation after the power-off check. Stored bottles receive no diffuser usage. |
-| Weigh bottle | Record current gross weight against the bottle's tare and establish a current mass checkpoint. |
-| Correct a measurement | Record current corrected gross weight and a reason. Keep the old measurement; do not rewrite historical usage or learn a rate across the correction. |
-| Refill or change scent | Append a new fill to a stored bottle. Select the scent and supply oil mass or gross weight. Earlier fills remain in history. |
-| Archive or restore bottle | Hide a bottle from normal use without deleting history; clear Archived to restore it. An active bottle cannot be archived. |
-| Permanently delete bottle | Explicitly confirm deletion of the selected bottle and all its fills/weighings. An active bottle cannot be deleted. |
-| Acknowledge refill alert | Persist acknowledgement for the current alert. This does not add oil, change counts or stop scenting. |
+| Edit scent | Change its name, brand, notes or default rate. Renaming preserves history; rate edits apply to future fills. |
+| Edit bottle | Change its name, notes or empty-bottle weight. A tare change needs a fresh weighing before remaining mass is trusted. |
+| Archive or restore bottle | Hide a stored bottle from the put-back picker without deleting history; clear Archived to restore it. |
+| Delete scent | Confirm permanent deletion. A scent referenced by fill history cannot be deleted. |
+| Permanently delete bottle | Confirm deletion of the bottle and all its fills and weighings. This cannot be undone. |
 
-Store the active bottle before refilling, archiving or deleting it. Archived
-bottles must be restored before installation. Enter only the fields you intend
-to change on an edit form. Inventory mutations return to the options menu and
-preserve integration settings without a reload.
+Enter only the fields you intend to change on an edit form. The installed bottle
+cannot be archived or deleted. Installing another bottle stores the previous one;
+automations can also use the existing `manage_inventory` action `store_bottle`.
+Archived bottles must be restored before they can be put back.
+
+Use **Acknowledge refill alert** on the device page to acknowledge the current
+alert, even while Bluetooth is offline. This does not add oil, change usage or
+stop scenting. The existing `acknowledge_refill` action remains available.
 
 ## Lifetime totals versus fill usage
 
@@ -65,10 +117,14 @@ not imported. After the first successful bottle installation, the existing estim
 inventory; before that it retains legacy behavior. Removing the integration entry
 removes both stores, so take a backup if retaining that history matters.
 
-The continuous-counter migration preserves existing IDs, totals and measurements,
-and adds the accounting state and reversible balance fields. b4 and earlier cannot read the continuous-counter fill shape; b5 cannot read
-new 0.6.1 default-rate provenance or unknown-tare bottles. A rollback therefore needs the matching
-pre-upgrade Home Assistant backup as well as the older integration code.
+Version 0.7.0 does not change the storage format or rewrite existing history.
+Version 0.6.5 can still read the inventory it saves.
+
+The earlier continuous-counter migration preserved existing IDs, totals and
+measurements while adding accounting state and reversible balance fields. b4 and
+earlier cannot read that fill shape; b5 cannot read the default-rate provenance or
+unknown-tare bottles introduced in 0.6.1. Returning to those older versions needs
+the matching pre-upgrade Home Assistant backup as well as the older code.
 
 ## Rates and weighing
 
@@ -84,23 +140,30 @@ when created. That fill keeps its rate if the scent default is edited; future
 fills use the new default. Reusing the rate for the same scent and scaling across
 intensities are assumptions, not laboratory measurements.
 
-Two weight checkpoints can establish a learned rate only with positive active
-time, positive measured loss and no intervening unknown interval. Learning does
-not bridge fills, swaps or corrected measurements. A new rate changes future
-estimated usage, not already recorded consumption. A first weight establishes
-mass; it does not alone establish a consumption rate.
+A rate changes only when you accept a suggestion or edit the scent's default.
+Weighing by itself corrects the oil balance and never changes the rate. A
+suggestion divides oil lost since the previous weighing on the same fill by the
+estimated active spray seconds in that interval. If there is no earlier weighing,
+it uses the fill's starting amount and marks the suggestion rough. A fill started
+from a measured gross weight records that weight as its first measurement. Older
+fills without that record count as nominal until their first weighing.
 
-If tare is unknown, first use **Edit bottle** to record the actual empty-bottle
-weight. Never enter zero to mean unknown; a real zero tare is a different value.
-Changing tare requires a fresh weighing before remaining mass is trusted. A nominal
-size does not establish a calibration checkpoint. Two eligible real weighings
-are needed to learn a rate.
+There is no suggestion when no oil was lost, no active spray time passed, or the
+empty-bottle weight changed between the two weighings. A correction cannot
+produce a suggestion or serve as the next weighing's baseline; the following
+normal weighing can establish a baseline for a later one. Gaps and restarts no
+longer rule out a suggestion, but the rough notes explain the limits.
 
-Weigh close to submitting the form. Gross and tare must be finite, nonnegative,
-within supported limits and physically consistent. A correction retains the old
-measurement and reason and anchors current remaining mass; it does not establish
-a calibration baseline. Changing tare
-without a fresh weight removes confidence in remaining mass until weighed again.
+Accepting updates the scent's default and the bottle's current fill when it still
+uses that scent. After weigh-then-refill, the suggestion comes from the old fill
+and the accepted rate applies to the new fill. Other bottles' existing fills keep
+their rates. Already recorded consumption and history are not repriced.
+
+If tare is unknown, use **Edit bottle** to record the actual empty-bottle weight.
+Never enter zero to mean unknown. Gross weight must be positive and at least the
+empty-bottle weight; weights must be finite and no greater than 10000 g. Changing
+tare without a fresh weight removes confidence in remaining mass until weighed
+again.
 
 ## Continuous accounting and Bluetooth confirmation
 
@@ -145,7 +208,7 @@ remaining-mass sensor exposes a numerical estimate only while the mass confidenc
 rules permit it, with range attributes `remaining_lower_g` and `remaining_upper_g`.
 If uncertainty crosses the low-oil threshold, mass, percentage and days can show
 Unknown even while a working balance is retained internally. A fresh weighing
-restores the mass anchor; it does not necessarily learn a new rate.
+restores the mass anchor; it does not change the rate without your acceptance.
 Uncertainty covers the possibility of both less and more use than estimated. If the
 loss cannot be bounded, or only the lower bound reaches the configured low-oil
 threshold, the bottle needs weighing. If the working estimate is already low or
@@ -183,9 +246,8 @@ downgrades dismiss the alert and stay dismissed after restart; unacknowledged
 notifications are restored after HA restart. Alerts do
 not send messages to an external destination and never stop the diffuser.
 
-Heartbeat and experimental schedule settings still work. Those settings reload
-the integration; forecast/notification settings apply without a reload. Extended
-schedule writes remain default-off and hardware-unvalidated.
+Heartbeat settings reload the integration; forecast and notification settings
+apply without a reload. Extended schedule writes remain unavailable.
 
 ## Scope and verification
 
@@ -193,7 +255,8 @@ Inventory and forecasts are local estimates, not a hardware oil sensor. Native
 form schemas, persistence and accounting have automated coverage with HA stubs.
 See [validation](VALIDATION.md) for the current candidate and outstanding physical
 checks. Firmware discovery and OTA are outside this release.
-# Spray-time accounting
+
+## Spray-time accounting
 
 Oil use is accumulated from estimated active pump seconds, independent of the
 numeric intensity label. For each elapsed interval within a known
@@ -239,7 +302,7 @@ days remaining = remaining grams / average daily grams
 For example, an approximate 60 g fill at level 2 for 12 hours every day gives
 about 43 days at the default rate. A shorter schedule changes the forecast; off
 periods add no use. The forecast uses a seven-day schedule average. A fresh weight
-updates the balance; only eligible fully covered weighing intervals refine the rate.
+updates the balance; a suggested rate takes effect only when you accept it.
 
 ## Default and advanced entities
 

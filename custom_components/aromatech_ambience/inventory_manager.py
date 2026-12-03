@@ -291,7 +291,7 @@ class InventoryManager:
                 before = self._candidate()
                 self._apply_pending(before, count)
                 old = before.bottles[ident]["fills"][-1]
-                new = candidate.bottles[ident]["fills"][-1]
+                new = next(fill for fill in candidate.bottles[ident]["fills"] if fill["id"] == old["id"])
                 self._action_audit = {"at": dt_util.utcnow().isoformat(), "reason": action,
                     "bottle_id": ident, "fill_id": new["id"],
                     "remaining_adjustment_g": new["remaining_g"] - old["remaining_g"],
@@ -312,6 +312,12 @@ class InventoryManager:
             await self._commit(candidate, count, acknowledge=True, force=True)
 
     def export(self):
+        suggestions = {}
+        for bottle_id, bottle in self.inventory.bottles.items():
+            for fill in bottle["fills"][-2:]:
+                suggestion = self.inventory.rate_suggestion(bottle_id, fill["id"])
+                if suggestion is not None:
+                    suggestions[fill["id"]] = suggestion
         return {"inventory": self.inventory.to_dict(), "summary": self.summary(),
                 "storage_error": self.error, "alert_acknowledged": self._alerts["acknowledged"],
-                "accounting_audit": deepcopy(self.audit)}
+                "accounting_audit": deepcopy(self.audit), "rate_suggestions": suggestions}

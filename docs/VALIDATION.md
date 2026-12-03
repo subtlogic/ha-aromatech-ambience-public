@@ -62,20 +62,19 @@ HACS and hassfest must pass on the published commit before creating the release.
 Maintainer acceptance remains a separate review decision.
 
 
-Run from the repository root with Python 3.13 and Node.js 22 or newer:
+Run from the repository root with Python 3.13:
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install voluptuous==0.16.0
 python -m unittest discover -s tests -v
-node --test tests/aromatech-inventory-card.test.mjs
 git diff --check
 ```
 
 The tests use isolated Home Assistant stubs. Installing voluptuous enables the
 native-form and service-schema tests; without it, 30 tests are skipped. A complete
-run has no skips. CI installs this dependency, runs both suites, and also runs
+run has no skips. CI installs this dependency, runs the suite, and also runs
 HACS validation without ignored checks and hassfest.
 
 Tests check encoding, conservative state parsing, schedule updates, inventory

@@ -24,6 +24,7 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
+from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
     CONF_APP_LIGHT_COMPATIBILITY,
@@ -112,10 +113,9 @@ class AmbienceConfigFlow(ConfigFlow, domain=DOMAIN):
 class AmbienceOptionsFlow(OptionsFlow):
     """Manage settings and inventory without reloading for inventory mutations."""
 
-    MENU = ["settings", "add_scent", "edit_scent", "delete_scent", "add_bottle",
-            "edit_bottle", "install_bottle", "store_bottle", "record_weight",
-            "correct_weight", "refill_bottle", "archive_bottle", "delete_bottle",
-            "acknowledge"]
+    MENU = ["start_bottle", "record_weight", "manage", "settings"]
+    MANAGE_MENU = ["edit_scent", "edit_bottle", "archive_bottle", "delete_scent", "delete_bottle"]
+    _weigh_result: dict[str, Any] | None = None
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -153,30 +153,54 @@ class AmbienceOptionsFlow(OptionsFlow):
     def _coordinator(self):
         return self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
 
+    async def async_step_manage(self, user_input=None):
+        return self.async_show_menu(step_id="manage", menu_options=self.MANAGE_MENU)
+
+    async def async_step_start_bottle(self, user_input=None):
+        coordinator = self._coordinator()
+        if coordinator is None or coordinator.inventory is None:
+            return self.async_abort(reason="not_loaded")
+        inventory = coordinator.inventory
+        modes = ["start_refill"] if inventory.active_bottle_id else []
+        modes.append("start_new")
+        if any(key != inventory.active_bottle_id and not bottle.get("archived", False)
+               for key, bottle in inventory.bottles.items()):
+            modes.append("start_resume")
+        if modes == ["start_new"]:
+            return await self.async_step_start_new()
+        return self.async_show_menu(step_id="start_bottle", menu_options=modes)
+
     def _inventory_schema(self, action, inventory):
         fields = {}
-        if action in ("edit_scent", "delete_scent", "add_bottle", "refill_bottle"):
+        if action in ("edit_scent", "delete_scent"):
             fields[vol.Required("scent_id")] = _choices(inventory.scents)
-        if action not in ("add_scent", "edit_scent", "delete_scent", "add_bottle", "acknowledge"):
+        if action in ("start_new", "start_refill"):
+            scent = vol.Required("scent")
+            if action == "start_refill" and inventory.active_bottle_id:
+                fill = inventory.bottles[inventory.active_bottle_id]["fills"][-1]
+                scent = vol.Required("scent", default=fill["scent_id"])
+            fields[scent] = _choices(inventory.scents, custom_value=True)
+        if action in ("start_resume", "record_weight", "edit_bottle", "archive_bottle", "delete_bottle"):
             bottles = inventory.bottles
-            if action == "store_bottle":
-                bottles = {key: value for key, value in bottles.items() if key == inventory.active_bottle_id}
-            elif action == "install_bottle":
-                bottles = {key: value for key, value in bottles.items() if not value.get("archived", False)}
-            fields[vol.Required("bottle_id")] = _choices(bottles)
-        if action in ("add_scent", "add_bottle"):
-            fields[vol.Required("name")] = str
-        elif action in ("edit_scent", "edit_bottle"):
+            if action == "start_resume":
+                bottles = {key: value for key, value in bottles.items()
+                           if key != inventory.active_bottle_id and not value.get("archived", False)}
+            bottle = vol.Required("bottle_id")
+            if action == "record_weight" and inventory.active_bottle_id:
+                bottle = vol.Required("bottle_id", default=inventory.active_bottle_id)
+            fields[bottle] = _choices(bottles)
+        if action in ("start_new", "edit_scent", "edit_bottle"):
             fields[vol.Optional("name")] = str
-        if action in ("add_scent", "edit_scent"):
+        if action == "edit_scent":
             for key in ("brand", "notes"):
                 fields[vol.Optional(key)] = str
             for key in ("grams_per_spray", "spray_seconds"):
                 fields[vol.Optional(key)] = _number()
-        if action in ("add_bottle", "edit_bottle"):
+        if action in ("start_new", "edit_bottle"):
             fields[vol.Optional("empty_g")] = _number()
+        if action == "edit_bottle":
             fields[vol.Optional("notes")] = str
-        if action in ("add_bottle", "refill_bottle"):
+        if action in ("start_new", "start_refill"):
             fields[vol.Optional("bottle_size", default="60")] = selector.SelectSelector(
                 selector.SelectSelectorConfig(options=[
                     {"value": "30", "label": "30 — approximate starting amount"},
@@ -185,12 +209,13 @@ class AmbienceOptionsFlow(OptionsFlow):
                     {"value": "custom", "label": "Custom oil amount or measured gross weight"},
                 ], mode=selector.SelectSelectorMode.DROPDOWN))
             fields[vol.Optional("oil_g")] = _number()
-        if action in ("add_bottle", "refill_bottle"):
             fields[vol.Optional("gross_g")] = _number()
-        if action in ("record_weight", "correct_weight"):
-            fields[vol.Required("gross_g")] = _number()
-        if action == "correct_weight":
-            fields[vol.Required("reason")] = str
+        if action == "record_weight":
+            # Optional so the frontend leaves it empty; a Required number shows 0.
+            fields[vol.Optional("gross_g")] = _number()
+            fields[vol.Optional("refill_gross_g")] = _number()
+            fields[vol.Optional("correction", default=False)] = bool
+            fields[vol.Optional("reason")] = str
         if action == "archive_bottle":
             fields[vol.Required("archived", default=True)] = bool
         if action in ("delete_scent", "delete_bottle"):
@@ -199,7 +224,7 @@ class AmbienceOptionsFlow(OptionsFlow):
 
     async def _inventory_step(self, action, user_input):
         coordinator = self._coordinator()
-        if coordinator is None:
+        if coordinator is None or coordinator.inventory is None:
             return self.async_abort(reason="not_loaded")
         schema = self._inventory_schema(action, coordinator.inventory)
         errors = {}
@@ -212,16 +237,31 @@ class AmbienceOptionsFlow(OptionsFlow):
                     if size == "custom":
                         raise vol.Invalid("Enter a custom oil amount or measured gross weight")
                     fields["oil_g"] = float(size)
-                for key in ("oil_g", "gross_g", "empty_g", "grams_per_spray", "spray_seconds"):
+                for key in ("oil_g", "gross_g", "refill_gross_g", "empty_g", "grams_per_spray", "spray_seconds"):
                     if key in fields:
                         fields[key] = _quantity(fields[key])
                 if action.startswith("delete_") and fields.get("confirm") is not True:
                     errors["confirm"] = "confirmation_required"
+                elif action == "record_weight" and "gross_g" not in fields:
+                    errors["gross_g"] = "weight_required"
                 elif "oil_g" in fields and "gross_g" in fields:
                     errors["gross_g"] = "one_weight"
-                else:
-                    if action == "acknowledge":
-                        await coordinator.async_acknowledge_refill()
+                elif action == "record_weight" and "refill_gross_g" in fields:
+                    if fields.get("correction"):
+                        errors["refill_gross_g"] = "correction_no_refill"
+                    elif fields["refill_gross_g"] <= fields["gross_g"]:
+                        errors["refill_gross_g"] = "refill_not_greater"
+                if not errors:
+                    if action == "record_weight":
+                        return await self._save_weighing(coordinator, fields)
+                    if action in ("start_new", "start_refill", "start_resume"):
+                        if action == "start_new" and "name" in fields and not fields["name"].strip():
+                            fields.pop("name")
+                        fields["mode"] = action.removeprefix("start_")
+                        if "scent" in fields:
+                            scent = fields.pop("scent")
+                            fields["scent_id" if scent in coordinator.inventory.scents else "scent_name"] = scent
+                        await coordinator.async_inventory_action("start_bottle", **fields)
                     else:
                         await coordinator.async_inventory_action(action, **fields)
                     return await self.async_step_init()
@@ -233,8 +273,79 @@ class AmbienceOptionsFlow(OptionsFlow):
         return self.async_show_form(step_id=action, data_schema=schema, errors=errors,
                                     description_placeholders=placeholders)
 
-    async def async_step_add_scent(self, user_input=None):
-        return await self._inventory_step("add_scent", user_input)
+    async def _save_weighing(self, coordinator, fields):
+        bottle_id = fields["bottle_id"]
+        fill = coordinator.inventory.bottles[bottle_id]["fills"][-1]
+        fill_id, before, unbounded = fill["id"], fill["remaining_g"], fill["unbounded_unknown"]
+        correction = fields.pop("correction", False)
+        reason = fields.pop("reason", "")
+        if correction:
+            fields["reason"] = reason.strip() or "Corrected entry"
+        await coordinator.async_inventory_action("correct_weight" if correction else "record_weight", **fields)
+        # The manager publishes a new ledger after saving; read it again here.
+        inventory = coordinator.inventory
+        fills = inventory.bottles[bottle_id]["fills"]
+        weighed = next(item for item in fills if item["id"] == fill_id)
+        suggestion = inventory.rate_suggestion(bottle_id, fill_id, unbounded_gap=unbounded)
+        translations = await async_get_translations(self.hass, self.hass.config.language, "options", {DOMAIN})
+        prefix = f"component.{DOMAIN}.options.create_entry."
+        suggestion_text = ""
+        if suggestion is not None:
+            values = {"suggested": f"{suggestion['suggested_rate_g_per_second'] * 5000:g}"}
+            key = "suggestion_without_current"
+            if suggestion["current_rate_g_per_second"] is not None:
+                key = "suggestion"
+                values.update(current=f"{suggestion['current_rate_g_per_second'] * 5000:g}",
+                              change=f"{suggestion['change_percent']:+.0f}%")
+            parts = [translations[prefix + key].format(**values)]
+            parts.extend(translations[prefix + "rough_" + flag] for flag in suggestion["rough"])
+            suggestion_text = "\n".join(parts)
+        refill = (translations[prefix + "refill"].format(amount=f"{fills[-1]['initial_g']:.1f}")
+                  if "refill_gross_g" in fields else "")
+        self._weigh_result = {
+            "bottle_id": bottle_id, "fill_id": fill_id,
+            "measurement_id": suggestion["measurement_id"] if suggestion is not None else None,
+            "placeholders": {"before_g": f"{before:.1f}", "after_g": f"{weighed['remaining_g']:.1f}",
+                             "refill": refill, "suggestion": suggestion_text, "error": ""},
+        }
+        return await self.async_step_weigh_result()
+
+    async def async_step_weigh_result(self, user_input=None):
+        result = self._weigh_result
+        if result is None:
+            return await self.async_step_init()
+        coordinator = self._coordinator()
+        if coordinator is None or coordinator.inventory is None:
+            return self.async_abort(reason="not_loaded")
+        schema = vol.Schema({vol.Optional("use_new_rate", default=False): bool}
+                            if result["measurement_id"] is not None else {})
+        errors = {}
+        placeholders = dict(result["placeholders"])
+        if user_input is not None:
+            try:
+                fields = schema(user_input)
+                if fields.get("use_new_rate"):
+                    await coordinator.async_inventory_action(
+                        "accept_rate", bottle_id=result["bottle_id"], fill_id=result["fill_id"],
+                        measurement_id=result["measurement_id"])
+                self._weigh_result = None
+                return await self.async_step_init()
+            except vol.Invalid:
+                errors["base"] = "invalid_input"
+            except (ValueError, HomeAssistantError) as err:
+                errors["base"] = "operation_failed"
+                placeholders["error"] = str(err)
+        return self.async_show_form(step_id="weigh_result", data_schema=schema, errors=errors,
+                                    description_placeholders=placeholders)
+
+    async def async_step_start_new(self, user_input=None):
+        return await self._inventory_step("start_new", user_input)
+
+    async def async_step_start_refill(self, user_input=None):
+        return await self._inventory_step("start_refill", user_input)
+
+    async def async_step_start_resume(self, user_input=None):
+        return await self._inventory_step("start_resume", user_input)
 
     async def async_step_edit_scent(self, user_input=None):
         return await self._inventory_step("edit_scent", user_input)
@@ -242,35 +353,17 @@ class AmbienceOptionsFlow(OptionsFlow):
     async def async_step_delete_scent(self, user_input=None):
         return await self._inventory_step("delete_scent", user_input)
 
-    async def async_step_add_bottle(self, user_input=None):
-        return await self._inventory_step("add_bottle", user_input)
-
     async def async_step_edit_bottle(self, user_input=None):
         return await self._inventory_step("edit_bottle", user_input)
 
-    async def async_step_install_bottle(self, user_input=None):
-        return await self._inventory_step("install_bottle", user_input)
-
-    async def async_step_store_bottle(self, user_input=None):
-        return await self._inventory_step("store_bottle", user_input)
-
     async def async_step_record_weight(self, user_input=None):
         return await self._inventory_step("record_weight", user_input)
-
-    async def async_step_correct_weight(self, user_input=None):
-        return await self._inventory_step("correct_weight", user_input)
-
-    async def async_step_refill_bottle(self, user_input=None):
-        return await self._inventory_step("refill_bottle", user_input)
 
     async def async_step_archive_bottle(self, user_input=None):
         return await self._inventory_step("archive_bottle", user_input)
 
     async def async_step_delete_bottle(self, user_input=None):
         return await self._inventory_step("delete_bottle", user_input)
-
-    async def async_step_acknowledge(self, user_input=None):
-        return await self._inventory_step("acknowledge", user_input)
 
 
 def _quantity(value):
@@ -285,11 +378,11 @@ def _quantity(value):
     return number
 
 
-def _choices(records):
+def _choices(records, *, custom_value=False):
     return selector.SelectSelector(selector.SelectSelectorConfig(
         options=[{"value": identifier, "label": f"{record['name']} ({identifier[-8:]})"}
                  for identifier, record in records.items()],
-        mode=selector.SelectSelectorMode.DROPDOWN,
+        mode=selector.SelectSelectorMode.DROPDOWN, custom_value=custom_value,
     ))
 
 

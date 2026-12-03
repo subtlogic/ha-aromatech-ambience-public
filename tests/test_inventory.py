@@ -11,6 +11,10 @@ SPEC = importlib.util.spec_from_file_location(
     "inventory_under_test", Path(__file__).parents[1] / "custom_components/aromatech_ambience/inventory.py")
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+V065_SPEC = importlib.util.spec_from_file_location(
+    "inventory_v065", Path(__file__).parent / "fixtures/inventory_v065.py")
+V065 = importlib.util.module_from_spec(V065_SPEC)
+V065_SPEC.loader.exec_module(V065)
 Inventory = MODULE.Inventory
 T = datetime(2026, 10, 28, tzinfo=timezone.utc)
 DAILY = [(255, 8, 0, 9, 0, 1)]
@@ -18,6 +22,333 @@ PRESETS = [(10, 50)]
 
 
 class InventoryTests(unittest.TestCase):
+    def test_start_new_with_typed_scent_creates_installs_and_names(self):
+        bottle = self.action("start_bottle", mode="new", scent_name="Hotel", oil_g=60)
+        self.assertEqual(self.inv.active_bottle_id, bottle)
+        self.assertTrue(self.inv.initialized)
+        scent = self.inv.scents[self.fill(bottle)["scent_id"]]
+        self.assertEqual((scent["name"], scent["rate_source"]), ("Hotel", "default_estimate"))
+        self.assertEqual(self.inv.bottles[bottle]["name"], "Hotel bottle 1")
+        second = self.action("start_bottle", mode="new", scent_name="  hotel ", oil_g=60)
+        self.assertEqual(len(self.inv.scents), 1)                     # reused, not duplicated
+        self.assertEqual(self.inv.bottles[second]["name"], "Hotel bottle 2")
+        self.assertEqual(self.inv.active_bottle_id, second)
+
+    def test_start_refill_targets_installed_bottle_and_needs_one(self):
+        with self.assertRaisesRegex(ValueError, "No bottle is installed"):
+            self.action("start_bottle", mode="refill", scent_name="Hotel", oil_g=60)
+        bottle = self.action("start_bottle", mode="new", scent_name="Hotel", oil_g=60)
+        self.inv.apply_usage(1, 10, 0)
+        again = self.action("start_bottle", mode="refill",
+                            scent_id=self.fill(bottle)["scent_id"], oil_g=60)
+        self.assertEqual(again, bottle)
+        self.assertEqual([f["remaining_g"] for f in self.inv.bottles[bottle]["fills"]][-1], 60)
+        self.assertEqual(len(self.inv.bottles[bottle]["fills"]), 2)
+
+    def test_start_resume_reinstalls_stored_bottle_with_its_balance(self):
+        a = self.action("start_bottle", mode="new", scent_name="A", oil_g=60)
+        self.inv.apply_usage(1, 10, 0)
+        left = self.fill(a)["remaining_g"]
+        self.action("start_bottle", mode="new", scent_name="B", oil_g=60)
+        self.assertEqual(self.action("start_bottle", mode="resume", bottle_id=a), a)
+        self.assertEqual((self.inv.active_bottle_id, self.fill(a)["remaining_g"]), (a, left))
+
+    def test_start_bottle_rejects_bad_input_atomically(self):
+        before = self.inv.to_dict()
+        for fields in (dict(mode="new", oil_g=60),                                  # no scent
+                       dict(mode="new", scent_name="A", scent_id="x", oil_g=60),    # both
+                       dict(mode="other", scent_name="A"),
+                       dict(mode="new", scent_name="A", gross_g=80)):               # gross, tare unknown
+            with self.subTest(fields), self.assertRaises(ValueError):
+                self.action("start_bottle", **fields)
+        self.assertEqual(self.inv.to_dict(), before)
+
+    def test_start_bottle_store_loads_in_0_6_5(self):
+        a = self.action("start_bottle", mode="new", scent_name="A", oil_g=60)
+        self.action("start_bottle", mode="refill", scent_name="A", oil_g=60)
+        old = V065.Inventory(); stored = self.inv.to_dict()
+        old.restore(deepcopy(stored))
+        self.assertEqual(old.to_dict(), stored)
+
+    def test_start_new_reuses_existing_rate_and_explicit_bottle_details(self):
+        scent = self.scent("Straße")
+        original = deepcopy(self.inv.scents[scent])
+        for scent_fields in ({"scent_name": "  STRASSE "}, {"scent_id": scent}):
+            with self.subTest(scent_fields=scent_fields):
+                bottle = self.action("start_bottle", mode="new", name="My bottle",
+                                     empty_g=20, gross_g=80, **scent_fields)
+                self.assertEqual(self.inv.active_bottle_id, bottle)
+                self.assertEqual(self.inv.bottles[bottle]["name"], "My bottle")
+                self.assertEqual(self.inv.bottles[bottle]["empty_g"], 20)
+                self.assertEqual(self.fill(bottle)["initial_g"], 60)
+                self.assertEqual(self.fill(bottle)["rate_g_per_second"], .1)
+                self.assertEqual(self.fill(bottle)["measurements"][0]["net_g"], 60)
+                self.assertEqual(self.inv.scents, {scent: original})
+
+    def test_start_new_number_counts_bottles_referencing_scent_in_history(self):
+        scent, other = self.scent("Hotel"), self.scent("Other")
+        first, second = self.bottle(scent), self.bottle(scent)
+        self.action("refill_bottle", bottle_id=first, scent_id=scent, oil_g=60)
+        self.action("refill_bottle", bottle_id=first, scent_id=other, oil_g=60)
+        self.action("archive_bottle", bottle_id=second, archived=True)
+        bottle = self.action("start_bottle", mode="new", scent_id=scent)
+        self.assertEqual(self.inv.bottles[bottle]["name"], "Hotel bottle 3")
+        self.assertEqual(self.fill(bottle)["initial_g"], 60)
+
+    def test_start_refill_changes_scent_without_rewriting_history(self):
+        bottle = self.bottle()
+        self.action("install_bottle", bottle_id=bottle)
+        self.inv.apply_usage(1, 10, 0)
+        old = deepcopy(self.fill(bottle))
+        result = self.action("start_bottle", mode="refill", scent_name="New scent", gross_g=80)
+        self.assertEqual(result, bottle)
+        self.assertEqual(self.inv.active_bottle_id, bottle)
+        self.assertEqual(self.inv.bottles[bottle]["fills"][0], old)
+        self.assertEqual(self.fill(bottle)["initial_g"], 60)
+        self.assertEqual(self.inv.scents[self.fill(bottle)["scent_id"]]["name"], "New scent")
+
+    def test_start_failure_preserves_active_bottle_and_does_not_leak_scent(self):
+        active, archived = self.bottle(), self.bottle()
+        self.action("install_bottle", bottle_id=active)
+        self.action("archive_bottle", bottle_id=archived, archived=True)
+        self.inv.apply_usage(1, 10, 0)
+        before = self.inv.to_dict()
+        for fields, error in (
+                ({"mode": "new", "scent_name": "New", "gross_g": 80}, "empty bottle weight"),
+                ({"mode": "refill", "scent_name": "New", "gross_g": 10}, "Gross weight"),
+                ({"mode": "resume", "bottle_id": archived}, "archived")):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, error):
+                self.action("start_bottle", **fields)
+            self.assertEqual(self.inv.to_dict(), before)
+
+    def test_suggestion_is_read_only_and_uses_weighed_start(self):
+        scent = self.scent()
+        bottle = self.action("add_bottle", name="B", empty_g=20, scent_id=scent, gross_g=120)
+        self.action("install_bottle", bottle_id=bottle)
+        self.inv.apply_usage(10, 100, 0)
+        self.action("record_weight", gross_g=100)
+        before = self.inv.to_dict()
+        for _ in range(2):
+            suggestion = self.inv.rate_suggestion()
+            self.assertEqual(suggestion["rough"], [])
+            self.assertAlmostEqual(suggestion["suggested_rate_g_per_second"], .2)
+            self.assertAlmostEqual(suggestion["change_percent"], 100)
+        self.assertEqual(self.inv.to_dict(), before)
+
+    def test_rough_thresholds_use_strict_comparisons(self):
+        for unknown, loss, rough in ((10, 5, []), (10.1, 5, ["untracked_time"]),
+                                     (10, 4.9, ["small_loss"])):
+            with self.subTest(unknown=unknown, loss=loss):
+                self.setUp()
+                bottle = self.bottle()
+                self.action("install_bottle", bottle_id=bottle)
+                self.action("record_weight", gross_g=120)
+                self.inv.apply_usage(5, 50, unknown)
+                self.time += timedelta(seconds=99)
+                self.action("record_weight", gross_g=120 - loss)
+                self.assertEqual(self.inv.rate_suggestion()["rough"], rough)
+
+    def test_accept_closed_fill_does_not_change_different_scent_fill(self):
+        scent, bottle = self.weighed(second=100)
+        old = deepcopy(self.fill(bottle))
+        other = self.scent("Other")
+        self.action("refill_bottle", bottle_id=bottle, scent_id=other, oil_g=60)
+        current = deepcopy(self.fill(bottle))
+        self.accept(bottle, old["id"])
+        self.assertAlmostEqual(self.inv.scents[scent]["rate_g_per_second"], .2)
+        self.assertEqual(self.inv.scents[other]["rate_g_per_second"], .1)
+        self.assertEqual(self.fill(bottle), current)
+        self.assertEqual(self.inv.bottles[bottle]["fills"][0], old)
+
+    def test_accept_without_measurement_is_rejected_atomically(self):
+        bottle = self.bottle()
+        before = self.inv.to_dict()
+        with self.assertRaisesRegex(ValueError, "No rate suggestion"):
+            self.action("accept_rate", bottle_id=bottle, fill_id=self.fill(bottle)["id"],
+                        measurement_id="missing")
+        self.assertIsNone(self.inv.rate_suggestion(bottle))
+        self.assertEqual(self.inv.to_dict(), before)
+
+    def weighed(self, usage=(10, 100, 0), first=120, second=110):
+        scent = self.scent()                         # 0.1 g/s
+        bottle = self.bottle(scent)                  # tare 20, 100 g
+        self.action("install_bottle", bottle_id=bottle)
+        self.action("record_weight", gross_g=first)
+        self.inv.apply_usage(*usage)
+        self.action("record_weight", gross_g=second)
+        return scent, bottle
+
+    def test_suggestion_from_two_weighings(self):
+        scent, bottle = self.weighed()               # lost 10 g over 100 s
+        s = self.inv.rate_suggestion()
+        self.assertEqual(s["fill_id"], self.fill(bottle)["id"])
+        self.assertAlmostEqual(s["suggested_rate_g_per_second"], .1)
+        self.assertAlmostEqual(s["current_rate_g_per_second"], .1)
+        self.assertAlmostEqual(s["change_percent"], 0)
+        self.assertEqual((s["loss_g"], s["active_seconds"], s["rough"]), (10, 100, []))
+
+    def test_weighing_never_changes_the_rate_by_itself(self):
+        scent, bottle = self.weighed(second=100)     # suggests 0.2
+        self.assertEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
+        self.assertEqual(self.fill(bottle)["rate_g_per_second"], .1)
+        self.assertIsNone(self.fill(bottle)["checkpoint"])
+
+    def accept(self, bottle, fill_id=None, measurement_id=None):
+        s = self.inv.rate_suggestion(bottle, fill_id)
+        return self.action("accept_rate", bottle_id=bottle, fill_id=s["fill_id"],
+                           measurement_id=measurement_id or s["measurement_id"])
+
+    def test_accept_rate_updates_scent_and_fill_going_forward_only(self):
+        scent, bottle = self.weighed(second=100)
+        consumed = self.fill(bottle)["consumed_g"]
+        self.accept(bottle)
+        self.assertAlmostEqual(self.inv.scents[scent]["rate_g_per_second"], .2)
+        self.assertEqual(self.inv.scents[scent]["rate_source"], "learned")
+        self.assertAlmostEqual(self.fill(bottle)["rate_g_per_second"], .2)
+        self.assertEqual(self.fill(bottle)["consumed_g"], consumed)
+
+    def test_suggestion_survives_gaps_but_flags_them(self):
+        for gap in ("bounded", "unbounded"):
+            with self.subTest(gap):
+                self.setUp()
+                scent = self.scent(); bottle = self.bottle(scent)
+                self.action("install_bottle", bottle_id=bottle)
+                self.action("record_weight", gross_g=120)
+                if gap == "bounded":
+                    self.inv.mark_restart(unknown_seconds=1)   # 1 s unknown in a ~1 s wall interval
+                else:
+                    self.inv.mark_restart()                    # duration unknown
+                unbounded = self.fill(bottle)["unbounded_unknown"]
+                self.inv.apply_usage(10, 100, 0)
+                self.action("record_weight", gross_g=110)
+                s = self.inv.rate_suggestion(unbounded_gap=unbounded)
+                self.assertIsNotNone(s)                        # a restart no longer blocks it
+                self.assertIn("untracked_time", s["rough"])
+
+    def test_tare_change_between_weighings_gives_no_suggestion(self):
+        scent, bottle = self.weighed()
+        self.action("edit_bottle", bottle_id=bottle, empty_g=25)
+        self.inv.apply_usage(1, 10, 0)
+        self.action("record_weight", gross_g=104)
+        self.assertIsNone(self.inv.rate_suggestion())
+
+    def test_stale_accept_is_rejected(self):
+        scent, bottle = self.weighed(second=100)
+        shown = self.inv.rate_suggestion()["measurement_id"]
+        self.inv.apply_usage(10, 100, 0)
+        self.action("record_weight", gross_g=95)
+        before = self.inv.to_dict()
+        with self.assertRaisesRegex(ValueError, "newer weighing"):
+            self.accept(bottle, measurement_id=shown)
+        self.assertEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
+        self.assertEqual(self.inv.to_dict(), before)
+
+    def test_store_with_accepted_rate_loads_in_0_6_5(self):
+        scent, bottle = self.weighed(second=100)
+        self.accept(bottle)
+        old = V065.Inventory(); stored = self.inv.to_dict()
+        old.restore(deepcopy(stored))
+        self.assertEqual(old.to_dict(), stored)
+
+    def test_rough_flags_for_nominal_baseline_and_small_loss(self):
+        scent = self.scent(); bottle = self.bottle(scent)      # oil_g start: nominal
+        self.action("install_bottle", bottle_id=bottle)
+        self.inv.apply_usage(4, 40, 0)
+        self.action("record_weight", gross_g=116)              # lost 4 g
+        self.assertEqual(self.inv.rate_suggestion()["rough"], ["nominal_baseline", "small_loss"])
+
+    def test_no_suggestion_cases(self):
+        cases = {"gain": dict(second=121), "no_loss": dict(second=120),
+                 "no_spray": dict(usage=(0, 0, 0), second=119)}
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                self.setUp(); self.weighed(**kwargs)
+                self.assertIsNone(self.inv.rate_suggestion())
+        self.setUp(); scent, bottle = self.weighed()
+        self.action("correct_weight", gross_g=109, reason="typo")
+        self.assertIsNone(self.inv.rate_suggestion())          # latest is a correction
+        self.inv.apply_usage(1, 10, 0)
+        self.action("record_weight", gross_g=108)
+        self.assertIsNone(self.inv.rate_suggestion())          # previous is a correction
+        with self.assertRaisesRegex(ValueError, "No rate suggestion"):
+            self.action("accept_rate", bottle_id=bottle, fill_id=self.fill(bottle)["id"],
+                        measurement_id=self.fill(bottle)["measurements"][-1]["id"])
+
+    def test_suggestion_without_current_rate(self):
+        scent = self.scent(rate=False); bottle = self.bottle(scent)
+        self.action("install_bottle", bottle_id=bottle)
+        self.action("record_weight", gross_g=120)
+        self.inv.apply_usage(10, 100, 0)
+        self.action("record_weight", gross_g=110)
+        s = self.inv.rate_suggestion()
+        self.assertIsNone(s["current_rate_g_per_second"]); self.assertIsNone(s["change_percent"])
+        self.assertAlmostEqual(s["suggested_rate_g_per_second"], .1)
+
+    def test_suggestion_for_fill_closed_by_weigh_then_refill(self):
+        scent = self.scent(); bottle = self.bottle(scent)
+        self.action("install_bottle", bottle_id=bottle)
+        self.action("record_weight", gross_g=120)
+        old = self.fill(bottle)["id"]
+        self.inv.apply_usage(10, 100, 0)
+        self.action("record_weight", gross_g=100, refill_gross_g=160)
+        before = deepcopy(self.inv.bottles[bottle]["fills"][0])
+        self.assertAlmostEqual(self.inv.rate_suggestion(bottle, old)["suggested_rate_g_per_second"], .2)
+        self.accept(bottle, old)
+        self.assertAlmostEqual(self.fill(bottle)["rate_g_per_second"], .2)   # the new fill
+        self.assertTrue(self.fill(bottle)["rate_inherited"])
+        self.assertEqual(self.inv.bottles[bottle]["fills"][0], before)
+        restored = V065.Inventory()
+        restored.restore(self.inv.to_dict())
+        self.assertEqual(restored.to_dict(), self.inv.to_dict())
+
+    def test_fill_started_from_gross_weight_records_that_weighing(self):
+        scent = self.scent()
+        bottle = self.action("add_bottle", name="B", empty_g=20, scent_id=scent, gross_g=80)
+        first = self.fill(bottle)["measurements"]
+        self.assertEqual([(m["kind"], m["net_g"], m["active_seconds"]) for m in first], [("weight", 60, 0.0)])
+        nominal = self.bottle(scent)                 # helper starts from oil_g, not a weight
+        self.assertEqual(self.fill(nominal)["measurements"], [])
+
+    def test_refill_of_installed_bottle_keeps_it_installed(self):
+        bottle = self.bottle()
+        self.action("install_bottle", bottle_id=bottle)
+        self.action("refill_bottle", bottle_id=bottle, scent_id=self.fill(bottle)["scent_id"], oil_g=60)
+        self.assertEqual(self.inv.active_bottle_id, bottle)
+        self.assertEqual(len(self.inv.bottles[bottle]["fills"]), 2)
+        self.assertEqual(self.fill(bottle)["remaining_g"], 60)
+
+    def test_weigh_then_refill_closes_old_fill_and_starts_new_one(self):
+        bottle = self.bottle()                      # tare 20, 100 g oil
+        self.action("install_bottle", bottle_id=bottle)
+        self.inv.apply_usage(5, 50, 0)
+        self.action("record_weight", gross_g=28, refill_gross_g=76)
+        old, new = self.inv.bottles[bottle]["fills"]
+        self.assertEqual(old["remaining_g"], 8)
+        self.assertEqual(old["measurements"][-1]["net_g"], 8)
+        self.assertEqual((new["initial_g"], new["scent_id"]), (56, old["scent_id"]))
+        self.assertEqual(new["measurements"][0]["net_g"], 56)
+        self.assertEqual(self.inv.active_bottle_id, bottle)
+
+    def test_refill_weight_must_exceed_weight_before_and_saves_nothing(self):
+        bottle = self.bottle()
+        self.action("install_bottle", bottle_id=bottle)
+        before = self.inv.to_dict()
+        for after in (28, 27.5):
+            with self.assertRaisesRegex(ValueError, "greater than the weight before"):
+                self.action("record_weight", gross_g=28, refill_gross_g=after)
+        self.assertEqual(self.inv.to_dict()["bottles"], before["bottles"])
+
+    def test_store_written_now_loads_in_0_6_5(self):
+        scent = self.scent()
+        bottle = self.action("add_bottle", name="B", empty_g=20, scent_id=scent, gross_g=120)
+        self.action("install_bottle", bottle_id=bottle)
+        self.inv.apply_usage(10, 100, 0)
+        self.action("record_weight", gross_g=28, refill_gross_g=76)
+        stored = self.inv.to_dict()
+        old = V065.Inventory()
+        old.restore(deepcopy(stored))                # the unchanged 0.6.5 validator
+        self.assertEqual(old.to_dict(), stored)
+
     def test_mixed_duration_consumption_and_full_day_forecast(self):
         bottle = self.bottle()
         self.action("install_bottle", bottle_id=bottle)
@@ -89,6 +420,8 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(self.fill(bottle)["rate_source"], "default_estimate")
         self.inv.apply_usage(1, 10, 0)
         self.action("record_weight", bottle_id=bottle, gross_g=78.99)
+        self.assertEqual(self.fill(bottle)["rate_source"], "default_estimate")
+        self.accept(bottle)
         self.assertEqual(self.fill(bottle)["rate_source"], "learned")
 
     def test_corrections_are_not_presented_as_measured_weight(self):
@@ -174,9 +507,6 @@ class InventoryTests(unittest.TestCase):
         bottle = self.bottle(a)
         self.action("install_bottle", bottle_id=bottle)
         self.inv.apply_usage(1, 10, 0)
-        with self.assertRaises(ValueError):
-            self.action("refill_bottle", bottle_id=bottle, scent_id=b, oil_g=50)
-        self.action("store_bottle")
         old = deepcopy(self.fill(bottle))
         self.action("refill_bottle", bottle_id=bottle, scent_id=b, gross_g=70)
         fills = self.inv.bottles[bottle]["fills"]
@@ -199,13 +529,15 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(self.fill(new_bottle)["rate_g_per_second"], .2)
         self.assertEqual(self.fill(bottle)["rate_g_per_second"], .1)
 
-    def test_learned_rate_changes_this_fill_and_future_defaults_only(self):
+    def test_accepted_rate_changes_this_fill_and_future_defaults_only(self):
         scent = self.scent()
         a, b = self.bottle(scent), self.bottle(scent)
         self.action("install_bottle", bottle_id=a)
         self.action("record_weight", gross_g=120)
         self.inv.apply_usage(1, 10, 0)
         self.action("record_weight", gross_g=118)
+        self.assertEqual(self.fill(a)["rate_g_per_second"], .1)
+        self.accept(a)
         self.assertEqual(self.fill(a)["rate_g_per_second"], .2)
         self.assertFalse(self.fill(a)["rate_inherited"])
         self.assertEqual(self.fill(b)["rate_g_per_second"], .1)
@@ -227,7 +559,7 @@ class InventoryTests(unittest.TestCase):
         self.action("store_bottle")
         self.assertTrue(self.inv.initialized)
 
-    def test_learning_only_covered_positive_weight_interval(self):
+    def test_accept_rate_from_covered_positive_weight_interval(self):
         scent = self.scent(rate=False)
         bottle = self.bottle(scent)
         self.action("install_bottle", bottle_id=bottle)
@@ -235,6 +567,8 @@ class InventoryTests(unittest.TestCase):
         self.inv.apply_usage(2, 20, 0)
         self.assertEqual(self.inv.summary()["status"], "needs_weighing")
         self.action("record_weight", gross_g=118)
+        self.assertIsNone(self.inv.scents[scent]["rate_g_per_second"])
+        self.accept(bottle)
         self.assertEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
         self.assertEqual(self.inv.scents[scent]["rate_source"], "learned")
         self.assertEqual(self.fill(bottle)["remaining_g"], 98)
@@ -253,8 +587,14 @@ class InventoryTests(unittest.TestCase):
                 self.inv.apply_usage(*delta)
                 self.action("record_weight", gross_g=gross)
                 self.assertIsNone(self.inv.scents[scent]["rate_g_per_second"])
+                if delta[2]:
+                    self.assertIn("untracked_time", self.inv.rate_suggestion()["rough"])
+                    self.accept(bottle)
+                    self.assertAlmostEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
+                else:
+                    self.assertIsNone(self.inv.rate_suggestion())
 
-    def test_no_learning_across_store_swap_or_restart(self):
+    def test_suggestions_across_store_swap_or_restart_require_acceptance(self):
         for boundary in ("store", "swap", "restart"):
             with self.subTest(boundary=boundary):
                 self.setUp()
@@ -268,8 +608,15 @@ class InventoryTests(unittest.TestCase):
                 else:
                     self.action("store_bottle") if boundary == "store" else self.action("install_bottle", bottle_id=b)
                     self.action("install_bottle", bottle_id=a)
+                unbounded = self.fill(a)["unbounded_unknown"]
                 self.action("record_weight", gross_g=119)
                 self.assertIsNone(self.inv.scents[scent]["rate_g_per_second"])
+                suggestion = self.inv.rate_suggestion(unbounded_gap=unbounded)
+                self.assertIsNotNone(suggestion)
+                if boundary == "restart":
+                    self.assertIn("untracked_time", suggestion["rough"])
+                self.accept(a)
+                self.assertAlmostEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
 
     def test_correction_retains_old_measurement_and_cannot_learn(self):
         scent = self.scent(rate=False)
@@ -279,12 +626,19 @@ class InventoryTests(unittest.TestCase):
         original = deepcopy(self.fill(bottle)["measurements"][0])
         self.inv.apply_usage(1, 10, 0)
         self.action("correct_weight", gross_g=119, reason="Scale correction")
+        self.assertIsNone(self.inv.rate_suggestion())
         self.inv.apply_usage(1, 10, 0)
         self.action("record_weight", gross_g=118)
+        self.assertIsNone(self.inv.rate_suggestion())
         self.assertIsNone(self.inv.scents[scent]["rate_g_per_second"])
         self.assertEqual(self.fill(bottle)["measurements"][0], original)
         self.assertEqual(self.fill(bottle)["measurements"][1]["reason"], "Scale correction")
         self.assertEqual(self.fill(bottle)["cycles"], 2)
+        self.inv.apply_usage(1, 10, 0)
+        self.action("record_weight", gross_g=117)
+        self.assertIsNotNone(self.inv.rate_suggestion())
+        self.accept(bottle)
+        self.assertAlmostEqual(self.inv.scents[scent]["rate_g_per_second"], .1)
 
     def test_tare_change_requires_weight_without_rewriting_history(self):
         bottle = self.bottle()

@@ -115,6 +115,32 @@ class TestServices(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ServiceError):
             await self.registry.call("manage_inventory", {"config_entry_id": "device", "action": "install_bottle", "bottle_id": "missing"})
 
+    async def test_manage_inventory_accepts_new_actions_and_fields(self):
+        for data in ({"action": "start_bottle", "mode": "new", "scent_name": "A", "oil_g": 60},
+                     {"action": "start_bottle", "mode": "refill", "scent_id": "s", "oil_g": 60},
+                     {"action": "start_bottle", "mode": "resume", "bottle_id": "b"},
+                     {"action": "record_weight", "gross_g": 100, "refill_gross_g": 150},
+                     {"action": "accept_rate", "bottle_id": "b", "fill_id": "f", "measurement_id": "m"}):
+            with self.subTest(data=data):
+                self.coordinator.async_inventory_action.reset_mock()
+                await self.registry.call("manage_inventory", {"config_entry_id": "device", **data})
+                fields = {key: value for key, value in data.items() if key != "action"}
+                self.coordinator.async_inventory_action.assert_awaited_once_with(data["action"], **fields)
+
+    async def test_refill_weight_uses_existing_grams_validation(self):
+        await self.registry.call("manage_inventory", {
+            "config_entry_id": "device", "action": "record_weight", "gross_g": 100,
+            "refill_gross_g": "150.25"})
+        self.coordinator.async_inventory_action.assert_awaited_once_with(
+            "record_weight", gross_g=100.0, refill_gross_g=150.25)
+        self.coordinator.async_inventory_action.reset_mock()
+        for value in (True, None, float("nan"), float("inf"), -1, 10001, "bad"):
+            with self.subTest(value=value), self.assertRaises(vol.Invalid):
+                await self.registry.call("manage_inventory", {
+                    "config_entry_id": "device", "action": "record_weight", "gross_g": 100,
+                    "refill_gross_g": value})
+        self.coordinator.async_inventory_action.assert_not_awaited()
+
     async def test_simple_setup_allows_omitted_tare_and_rate_without_injecting_edit_defaults(self):
         for action, fields in [("add_scent", {"name": "Simple"}),
                                ("add_bottle", {"name": "Bottle", "scent_id": "scent"}),

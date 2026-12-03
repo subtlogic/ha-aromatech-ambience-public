@@ -835,36 +835,57 @@ class InventoryBoundaryTest(unittest.TestCase):
         self.assertEqual(deltas[-1], (0, 0, 0, 0))
         self.assertIsNone(coordinator._last_observation_at)
 
-    def test_swap_gate_uses_fresh_report_and_requires_power_off(self):
-        for action in ("install_bottle", "store_bottle"):
-            for fresh_success, fresh_power, complete in ((False, False, True), (True, True, True),
-                                                          (True, False, False), (True, False, True)):
-                with self.subTest(action=action, success=fresh_success, power=fresh_power, complete=complete):
+    def test_bottle_changes_do_not_require_power_off_or_fresh_report(self):
+        for action in ("start_bottle", "install_bottle", "store_bottle"):
+            for success, power, complete in ((True, True, True), (False, True, False),
+                                              (True, False, True), (True, True, False)):
+                with self.subTest(action=action, success=success, power=power, complete=complete):
                     coordinator = fake_coordinator()
-                    coordinator.data.power = False  # Cached off cannot authorize the action.
-                    coordinator._last_observation_at = datetime.now(timezone.utc)
                     calls = []
+                    events = []
                     async def execute(name, **fields):
+                        self.assertTrue(coordinator._lock.locked())
+                        events.append("execute")
                         calls.append((name, fields))
                         return "bottle"
                     async def refresh():
                         coordinator.direct_polls += 1
-                        coordinator.last_update_success = fresh_success
-                        coordinator.data.power = fresh_power
+                        events.append("refresh")
+                        coordinator.last_update_success = success
+                        coordinator.data.power = power
                         coordinator._last_observation_at = datetime.now(timezone.utc) if complete else None
+                    async def flush():
+                        events.append("flush")
                     coordinator.async_refresh = refresh
-                    coordinator.inventory_manager = types.SimpleNamespace(execute=execute, flush=AsyncMock())
-                    if fresh_success and not fresh_power and complete:
-                        result = asyncio.run(coordinator.async_inventory_action(action, bottle_id="bottle"))
-                        self.assertEqual(result, "bottle")
-                        self.assertEqual(calls, [(action, {"bottle_id": "bottle"})])
-                        self.assertEqual(coordinator.listener_updates, 1)
-                    else:
-                        with self.assertRaises(coordinator_module.HomeAssistantError):
-                            asyncio.run(coordinator.async_inventory_action(action, bottle_id="bottle"))
-                        self.assertEqual(calls, [])
-                        self.assertEqual(coordinator.listener_updates, 0)
+                    coordinator._advance_estimates = lambda: events.append("advance")
+                    coordinator.inventory_manager = types.SimpleNamespace(execute=execute, flush=AsyncMock(side_effect=flush))
+                    result = asyncio.run(coordinator.async_inventory_action(action, bottle_id="bottle"))
+                    self.assertEqual(result, "bottle")
+                    self.assertEqual(calls, [(action, {"bottle_id": "bottle"})])
+                    self.assertEqual(coordinator.listener_updates, 1)
                     self.assertEqual(coordinator.direct_polls, 1)
+                    self.assertEqual(events, ["refresh", "advance", "flush", "execute"])
+                    self.assertEqual(coordinator.last_update_success, success)
+
+    def test_weighing_still_requires_fresh_report(self):
+        for action in ("record_weight", "correct_weight"):
+            with self.subTest(action=action):
+                coordinator = fake_coordinator()
+                calls = []
+                async def execute(name, **fields):
+                    calls.append((name, fields))
+                async def refresh():
+                    coordinator.direct_polls += 1
+                    coordinator.last_update_success = False
+                    coordinator.data.power = True
+                    coordinator._last_observation_at = datetime.now(timezone.utc)
+                coordinator.async_refresh = refresh
+                coordinator.inventory_manager = types.SimpleNamespace(execute=execute, flush=AsyncMock())
+                with self.assertRaisesRegex(coordinator_module.HomeAssistantError, "fresh complete device report"):
+                    asyncio.run(coordinator.async_inventory_action(action, gross_g=100))
+                self.assertEqual(calls, [])
+                self.assertEqual(coordinator.direct_polls, 1)
+                self.assertEqual(coordinator.listener_updates, 0)
 
     def test_metadata_operations_do_not_poll_or_claim_bluetooth_success(self):
         coordinator = fake_coordinator()

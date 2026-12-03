@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.0
+
+- Simplify Configure to four entries: New or refilled bottle, Weigh bottle,
+  Manage scents & bottles, and Settings.
+- Record a new bottle, a refill of the installed bottle, or a stored bottle put
+  back in use with one form. Pick a scent or type a name; matching names reuse
+  the existing scent and rate. Earlier fills and stored balances are preserved.
+- Weigh with an optional after-refill weight to record both the old fill's
+  remaining oil and the new fill's starting amount. Invalid pairs save neither
+  weight. Corrections remain available within Weigh bottle.
+- Replace automatic rate learning with suggestions you explicitly accept.
+  Show rough notes for nominal starting amounts, untracked time and small losses.
+  Closing the result screen keeps the saved weighing and leaves the rate unchanged;
+  a newer weighing prevents acceptance of an older suggestion.
+- Remove the Scenting-off requirement for installing or storing bottles. Bottle
+  changes still settle usage and can proceed after a failed Bluetooth refresh;
+  weighing continues to require a fresh complete report.
+- Add an Acknowledge refill alert button on the device page, usable while
+  Bluetooth is offline.
+- Add `start_bottle` and `accept_rate` operations to `manage_inventory`, and an
+  optional `refill_gross_g` field for `record_weight`. Existing actions remain
+  available for automations.
+- Keep the storage format unchanged. Version 0.6.5 can still read saved inventory;
+  existing bottles, fills, measurements and consumption history are preserved.
+- Make the Bubble dashboard example status-only plain YAML: bottle, oil and days
+  remaining, refill status, connection health and the acknowledge button, with
+  guidance pointing to the device's Configure menu. The optional management card
+  (`aromatech-inventory-card.js`) is no longer shipped; an installed copy keeps
+  working until you remove it. `list_inventory` also reports current rate
+  suggestions.
+- Show bottle oil remaining as a whole percent, and leave Weigh bottle's
+  "Weight now" empty instead of pre-filled with 0.
+
 ## 0.6.5
 
 - Clarify setup when a diffuser is already configured and no additional device

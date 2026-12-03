@@ -1,0 +1,285 @@
+###############################################################################
+# AMBIENCE BOOST — SINGLE-FILE PACKAGE
+#
+# Install as:
+#   /config/packages/ambience-boost.yaml
+#
+# Replace `replace_me` with your diffuser's entity prefix.
+# The device accepts intensity levels 1–5.
+#
+# How it works
+#   script.ambience_boost is a toggle.
+#   Start: remember scenting on/off, intensity and the schedule window, then
+#          turn scenting on at the configured boost intensity and start the timer.
+#   End:   when the timer finishes or is cancelled (second tap), restore the
+#          remembered values. Up to three attempts, because a Bluetooth write
+#          is occasionally ignored by the device; a notification says so if
+#          the diffuser still differs afterwards.
+#
+# The schedule window
+#   The diffuser only sprays inside its schedule window. A boost that starts
+#   or ends outside the window widens it for the length of the boost, in whole
+#   hours, and never past 23:00. A boost
+#   started after 23:00 therefore cannot spray. The weekday switches and
+#   "Schedule enabled" are left alone: on a day the schedule is off, the boost
+#   raises intensity but the device stays silent.
+#
+# Things to know
+#   - The restore point lives in an input_text so it survives a restart. Its
+#     format is on|intensity|from|to. Anything without a "|" means "no boost".
+#     (Not JSON on purpose: a template that renders JSON is turned into a
+#     dict, which input_text.set_value rejects.)
+#   - Changes made by hand during a boost are overwritten when it ends.
+#   - Change the boost length in the timer's duration below.
+#   - Set boost_intensity at the top of the script sequence (1–5).
+###############################################################################
+
+timer:
+  ambience_boost:
+    name: Ambience boost
+    icon: mdi:rocket-launch
+    duration: "01:30:00"
+    restore: true
+
+input_text:
+  ambience_boost_restore:
+    name: Ambience boost restore point
+    icon: mdi:restore
+    max: 60
+
+script:
+  ambience_boost:
+    alias: Ambience boost (toggle)
+    icon: mdi:rocket-launch
+    mode: single
+    sequence:
+      - variables:
+          boost_intensity: 5
+
+      # Second tap: end the boost early. The restore automation does the rest.
+      - if:
+          - condition: state
+            entity_id: timer.ambience_boost
+            state: active
+        then:
+          - action: timer.cancel
+            target:
+              entity_id: timer.ambience_boost
+          - stop: Boost cancelled
+
+      # The diffuser is reached over Bluetooth and can be briefly out of
+      # reach. Without a reading there is nothing trustworthy to restore to.
+      - if:
+          - condition: template
+            value_template: >-
+              {{ states('switch.replace_me_scenting') not in ['on', 'off']
+                 or not is_number(states('number.replace_me_intensity'))
+                 or states('time.replace_me_schedule_from')[2:3] != ':'
+                 or states('time.replace_me_schedule_to')[2:3] != ':' }}
+        then:
+          - stop: The Ambience diffuser is not reachable right now
+            error: true
+
+      - variables:
+          from_state: "{{ states('time.replace_me_schedule_from') }}"
+          to_state: "{{ states('time.replace_me_schedule_to') }}"
+          from_hour: "{{ from_state[:2] | int }}"
+          to_hour: "{{ to_state[:2] | int }}"
+          boost_end: >-
+            {{ (now() + as_timedelta(state_attr('timer.ambience_boost', 'duration'))).isoformat() }}
+          # Whole hour at or after the end of the boost, capped at 23.
+          end_hour: >-
+            {% set end = boost_end | as_datetime %}
+            {% if end.date() > now().date() %}23
+            {% else %}{{ [end.hour + (1 if end.minute > 0 or end.second > 0 else 0), 23] | min }}{% endif %}
+          # Only a plain same-day window is widened; an overnight or
+          # full-day window is left as it is.
+          plain_window: "{{ from_hour < to_hour }}"
+          want_from: "{{ [from_hour, now().hour] | min if plain_window else from_hour }}"
+          want_to: "{{ [to_hour, end_hour | int] | max if plain_window else to_hour }}"
+
+      # Keep an existing restore point: it holds the real "before" values if
+      # an earlier boost has not been fully restored yet.
+      - if:
+          - condition: template
+            value_template: >-
+              {{ '|' not in states('input_text.ambience_boost_restore') }}
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ambience_boost_restore
+            data:
+              value: >-
+                {{ states('switch.replace_me_scenting') }}|{{ states('number.replace_me_intensity') | int }}|{{ from_state }}|{{ to_state }}
+
+      # Timer first, so the restore always runs even if a write below fails.
+      - action: timer.start
+        target:
+          entity_id: timer.ambience_boost
+
+      - if:
+          - condition: template
+            value_template: "{{ want_from | int != from_hour | int }}"
+        then:
+          - action: time.set_value
+            continue_on_error: true
+            target:
+              entity_id: time.replace_me_schedule_from
+            data:
+              time: "{{ '%02d:00:00' | format(want_from | int) }}"
+      - if:
+          - condition: template
+            value_template: "{{ want_to | int != to_hour | int }}"
+        then:
+          - action: time.set_value
+            continue_on_error: true
+            target:
+              entity_id: time.replace_me_schedule_to
+            data:
+              time: "{{ '%02d:00:00' | format(want_to | int) }}"
+      - if:
+          - condition: template
+            value_template: "{{ states('number.replace_me_intensity') | int(0) != boost_intensity | int }}"
+        then:
+          - action: number.set_value
+            continue_on_error: true
+            target:
+              entity_id: number.replace_me_intensity
+            data:
+              value: "{{ boost_intensity | int }}"
+      - if:
+          - condition: state
+            entity_id: switch.replace_me_scenting
+            state: "off"
+        then:
+          - action: switch.turn_on
+            continue_on_error: true
+            target:
+              entity_id: switch.replace_me_scenting
+
+automation:
+  - id: ambience_boost_restore
+    alias: Restore Ambience after boost
+    description: >
+      Puts scenting, intensity and the schedule window back as they were when
+      the boost timer finishes or is cancelled. Also runs at startup
+      in case a restore was cut short by a restart.
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.ambience_boost
+      - trigger: event
+        event_type: timer.cancelled
+        event_data:
+          entity_id: timer.ambience_boost
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ '|' in states('input_text.ambience_boost_restore') }}
+      - condition: state
+        entity_id: timer.ambience_boost
+        state: idle
+    actions:
+      - variables:
+          saved: "{{ states('input_text.ambience_boost_restore').split('|') }}"
+          saved_on: "{{ saved[0] }}"
+          saved_intensity: "{{ saved[1] | int(2) }}"
+          saved_from: "{{ saved[2] }}"
+          saved_to: "{{ saved[3] }}"
+      - repeat:
+          sequence:
+            # A new boost started while this was retrying: leave the restore
+            # point in place for that boost and get out of its way.
+            - if:
+                - condition: state
+                  entity_id: timer.ambience_boost
+                  state: active
+              then:
+                - stop: A new boost started
+            # After a restart the diffuser is unavailable until its first poll.
+            - wait_template: >-
+                {{ states('switch.replace_me_scenting') in ['on', 'off']
+                   and is_number(states('number.replace_me_intensity')) }}
+              timeout: "00:10:00"
+              continue_on_timeout: true
+            - if:
+                - condition: template
+                  value_template: "{{ states('number.replace_me_intensity') | int(0) != saved_intensity | int }}"
+              then:
+                - action: number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: number.replace_me_intensity
+                  data:
+                    value: "{{ saved_intensity | int }}"
+            - if:
+                - condition: template
+                  value_template: "{{ states('time.replace_me_schedule_from') != saved_from }}"
+              then:
+                - action: time.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: time.replace_me_schedule_from
+                  data:
+                    time: "{{ saved_from }}"
+            - if:
+                - condition: template
+                  value_template: "{{ states('time.replace_me_schedule_to') != saved_to }}"
+              then:
+                - action: time.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: time.replace_me_schedule_to
+                  data:
+                    time: "{{ saved_to }}"
+            - if:
+                - condition: template
+                  value_template: "{{ states('switch.replace_me_scenting') != saved_on }}"
+              then:
+                - action: "switch.turn_{{ saved_on }}"
+                  continue_on_error: true
+                  target:
+                    entity_id: switch.replace_me_scenting
+            - delay: "00:00:20"
+          until:
+            - condition: template
+              value_template: >-
+                {{ repeat.index >= 3 or (
+                     states('switch.replace_me_scenting') == saved_on
+                     and states('number.replace_me_intensity') | int(0) == saved_intensity | int
+                     and states('time.replace_me_schedule_from') == saved_from
+                     and states('time.replace_me_schedule_to') == saved_to) }}
+      - if:
+          - condition: state
+            entity_id: timer.ambience_boost
+            state: active
+        then:
+          - stop: A new boost started
+      - if:
+          - condition: template
+            value_template: >-
+              {{ not (states('switch.replace_me_scenting') == saved_on
+                      and states('number.replace_me_intensity') | int(0) == saved_intensity | int
+                      and states('time.replace_me_schedule_from') == saved_from
+                      and states('time.replace_me_schedule_to') == saved_to) }}
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ambience_boost_restore
+              title: Ambience did not go back after the boost
+              message: >-
+                It should be: scenting {{ saved_on }}, intensity
+                {{ saved_intensity }}, schedule {{ saved_from[:5] }}–{{ saved_to[:5] }}.
+                It is: scenting {{ states('switch.replace_me_scenting') }}, intensity
+                {{ states('number.replace_me_intensity') }}, schedule
+                {{ states('time.replace_me_schedule_from')[:5] }}–{{ states('time.replace_me_schedule_to')[:5] }}.
+                Set it by hand on the device page.
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ambience_boost_restore
+        data:
+          value: ""
