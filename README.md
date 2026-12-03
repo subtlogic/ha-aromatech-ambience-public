@@ -40,9 +40,7 @@ Firmware discovery and OTA are not included.
 > Not affiliated with or endorsed by AromaTech. "AromaTech" and "Ambience" are
 > used only to identify the supported hardware.
 
-<img src="https://raw.githubusercontent.com/subtlogic/ha-aromatech-ambience-public/main/examples/images/dashboard-popup.png" alt="AromaTech Ambience Bubble popup with installed bottle, oil and days remaining, refill status and connection health" width="320">
-
-The screenshot shows the 0.7.0 popup.
+<img src="https://raw.githubusercontent.com/subtlogic/ha-aromatech-ambience-public/main/examples/images/dashboard-popup.png" alt="AromaTech Ambience Bubble popup with installed bottle, oil and days remaining, refill status, connection health and Boost" width="320">
 
 ## Why a separate integration
 

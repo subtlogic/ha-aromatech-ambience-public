@@ -35,9 +35,7 @@ button, and guidance that changes with the refill status. **Boost** and
 **Boost ends** use standard Home Assistant entity rows. The core-card example
 above is still available.
 
-<img src="images/dashboard-popup.png" alt="AromaTech Bubble popup with bottle, oil and days remaining, refill status and connection health" width="360">
-
-The screenshot shows the 0.7.0 popup.
+<img src="images/dashboard-popup.png" alt="AromaTech Bubble popup with bottle, oil and days remaining, refill status, connection health and Boost" width="360">
 
 Bottle changes, weighing and settings live on the device under **Settings →
 Devices & services → AromaTech Ambience → Configure**. The popup's guidance
