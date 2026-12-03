@@ -28,7 +28,11 @@ from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
     CONF_APP_LIGHT_COMPATIBILITY,
+    CONF_BOOST_INTENSITY,
+    CONF_BOOST_MINUTES,
     CONF_SCAN_INTERVAL,
+    DEFAULT_BOOST_INTENSITY,
+    DEFAULT_BOOST_MINUTES,
     DOMAIN,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
@@ -123,19 +127,37 @@ class AmbienceOptionsFlow(OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=self.MENU)
 
     async def async_step_settings(self, user_input=None):
+        schema = self._settings_schema()
         errors = {}
         if user_input is not None:
-            try:
-                validated = self._settings_schema()(user_input)
-                for key in ("refill_days", "low_oil_g", "depleted_oil_g"):
-                    validated[key] = _quantity(validated[key])
-                if validated["low_oil_g"] <= validated["depleted_oil_g"]:
-                    errors["low_oil_g"] = "threshold_order"
-                else:
-                    return self.async_create_entry(data={**self.config_entry.options, **validated})
-            except vol.Invalid:
-                errors["base"] = "invalid_input"
-        return self.async_show_form(step_id="settings", data_schema=self._settings_schema(), errors=errors)
+            options = self.config_entry.options
+            boost_fields = (
+                (CONF_BOOST_MINUTES, DEFAULT_BOOST_MINUTES, 5, 240, 5),
+                (CONF_BOOST_INTENSITY, DEFAULT_BOOST_INTENSITY, 1, 5, 1),
+            )
+            # Check before the selectors can coerce values or reject them generically.
+            for key, default, minimum, maximum, step in boost_fields:
+                try:
+                    value = _quantity(user_input.get(key, options.get(key, default)))
+                except vol.Invalid:
+                    errors[key] = f"{key}_invalid"
+                    continue
+                if not minimum <= value <= maximum or value % step:
+                    errors[key] = f"{key}_invalid"
+            if not errors:
+                try:
+                    validated = schema(user_input)
+                    for key in ("refill_days", "low_oil_g", "depleted_oil_g"):
+                        validated[key] = _quantity(validated[key])
+                    if validated["low_oil_g"] <= validated["depleted_oil_g"]:
+                        errors["low_oil_g"] = "threshold_order"
+                    else:
+                        validated[CONF_BOOST_MINUTES] = int(validated[CONF_BOOST_MINUTES])
+                        validated[CONF_BOOST_INTENSITY] = int(validated[CONF_BOOST_INTENSITY])
+                        return self.async_create_entry(data={**options, **validated})
+                except vol.Invalid:
+                    errors["base"] = "invalid_input"
+        return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)
 
     def _settings_schema(self):
         options = self.config_entry.options
@@ -148,6 +170,14 @@ class AmbienceOptionsFlow(OptionsFlow):
             vol.Required("refill_days", default=options.get("refill_days", 7)): _number(),
             vol.Required("low_oil_g", default=options.get("low_oil_g", 5)): _number(),
             vol.Required("depleted_oil_g", default=options.get("depleted_oil_g", 0)): _number(),
+            vol.Required(CONF_BOOST_MINUTES, default=options.get(CONF_BOOST_MINUTES, DEFAULT_BOOST_MINUTES)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=5, max=240, step=5, mode=selector.NumberSelectorMode.BOX, unit_of_measurement="min",
+                )),
+            vol.Required(CONF_BOOST_INTENSITY, default=options.get(CONF_BOOST_INTENSITY, DEFAULT_BOOST_INTENSITY)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=1, max=5, step=1, mode=selector.NumberSelectorMode.SLIDER,
+                )),
         })
 
     def _coordinator(self):

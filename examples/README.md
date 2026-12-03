@@ -7,7 +7,8 @@ renamed it, adjust the IDs to match.
 ## What the integration gives you
 
 The device page provides scenting, intensity, sound, light and basic schedule
-controls, plus a diagnostics download for bug reports.
+controls, plus a **Boost** switch, a **Boost ends** sensor and a diagnostics
+download for bug reports.
 
 ![Device page](images/device-page.png)
 
@@ -30,28 +31,33 @@ an AromaTech popup. It is plain dashboard YAML: no custom card or extra resource
 The summary shows scent, power, level, schedule, oil estimate and connection
 health. The popup shows the installed bottle, oil remaining in grams and percent,
 days remaining, refill status, connection health, an **Acknowledge refill alert**
-button, and guidance that changes with the refill status. The core-card example
+button, and guidance that changes with the refill status. **Boost** and
+**Boost ends** use standard Home Assistant entity rows. The core-card example
 above is still available.
 
 <img src="images/dashboard-popup.png" alt="AromaTech Bubble popup with bottle, oil and days remaining, refill status and connection health" width="360">
 
-The dashboard shows status only. Bottle changes, weighing and settings live on
-the device: **Settings → Devices & services → AromaTech Ambience → Configure**
-(see [Bottle management](../docs/BOTTLES.md)). The popup's guidance names the
-Configure entry to use.
+The screenshot shows the 0.7.0 popup.
 
-These examples target **integration 0.7.0**, plus Card-mod and
+Bottle changes, weighing and settings live on the device under **Settings →
+Devices & services → AromaTech Ambience → Configure**. The popup's guidance
+names the Configure entry to use. See [Bottle management](../docs/BOTTLES.md).
+
+These examples target **integration 0.8.0**, plus Card-mod and
 [Bubble Card](https://github.com/Clooos/Bubble-Card) installed as a dashboard
-resource. The example was checked with Bubble Card 3.4.0. It omits Always on and
-restore buttons because these writes are unavailable pending hardware validation.
+resource. The 0.7.0 example was checked with Bubble Card 3.4.0. The popup omits
+Always on and restore buttons because these writes are unavailable pending hardware validation.
 Use the AromaTech app to manage unsupported schedules. Scenting remains the master
 power switch. Previously installed dashboard YAML must be updated separately.
 
-### Updating to 0.7.0
+### Updating to 0.8.0
 
 Replace your example YAML with this release's version, preserving your entity
 mappings and popup hash. Updating the integration through HACS does not update
 dashboard YAML.
+
+If you installed the 0.7.0 boost package, follow the
+[migration steps](#migrating-from-the-070-boost-package) before using built-in Boost.
 
 Earlier releases shipped an optional management card
 (`aromatech-inventory-card.js`). 0.7.0 no longer ships it; manage bottles in
@@ -79,6 +85,8 @@ Mapping checklist (some installations include an area prefix):
 | Placeholder suffix | Entity to select |
 |---|---|
 | `scenting` | Scenting switch |
+| `boost` | Boost switch |
+| `boost_ends` | Boost ends timestamp sensor |
 | `intensity` | Intensity number |
 | `installed_scent` | Installed scent sensor |
 | `installed_bottle` | Installed bottle sensor |
@@ -119,49 +127,40 @@ automations:
 3. **Unreachable alert.** A notification if the diffuser has been out of
    Bluetooth reach for an hour.
 
-## Boost before guests
+## Boost
 
-[`ambience-boost.yaml`](ambience-boost.yaml) raises intensity for 90 minutes,
-turns scenting on, and widens a same-day schedule window when needed.
-A second tap or the timer ending restores the previous scenting state, intensity
-and window, with up to three restore attempts and a notification if they still
-differ.
+Turn the **Boost** switch on to start and off to end early. **Boost ends**
+shows the planned end time during the boost. Set the length and level for the
+next boost on the device under **Configure → Settings**. See
+[Boost settings and schedule rules](../README.md#boost).
 
-Copy the file to `/config/packages/ambience-boost.yaml`. Replace every
-`replace_me` entity ID, including those inside templates, with the corresponding
-Scenting, Intensity, Schedule from and Schedule to entity IDs from your device
-page. Keep the package's timer, restore-point and script IDs as written.
-
-If packages are not enabled yet, merge this into `configuration.yaml`, keeping
-one `homeassistant:` section and adding `packages` beneath it:
+The Bubble popup already includes both entities. For another dashboard, add
+these rows to a Home Assistant Entities card and substitute your device's IDs.
 
 ```yaml
-homeassistant:
-  packages: !include_dir_named packages
+type: entities
+show_header_toggle: false
+entities:
+  - entity: switch.replace_me_boost
+  - entity: sensor.replace_me_boost_ends
 ```
 
-Check the configuration and restart Home Assistant to load the package. Set
-`boost_intensity` at the top of the script sequence to a level from 1–5 (default
-5, the maximum), and change the timer's `duration` to adjust the boost length.
+When Boost ends, it attempts to restore Scenting, intensity and schedule
+hours. A manual change to minute-level times or multiple slots blocks intensity
+and hour restoration. If the hours changed and either the saved or current
+window runs overnight, the hours stay pending. Boost can still restore the
+level on a single whole-hour slot. It attempts to restore Scenting even if the
+schedule cannot be restored. If retries cannot confirm the restored device
+settings, the persistent notification shows the saved and reported settings and prompts
+manual correction. Use the AromaTech app to restore the saved schedule when
+one of these edits blocks recovery.
 
-Use this with one existing whole-hour timed schedule. The weekday switches and
-Schedule enabled setting stay unchanged, so a disabled schedule still prevents
-spraying. The widened window never extends past 23:00; a boost started after
-23:00 cannot spray. Manual changes during a boost are overwritten when it ends.
+### Migrating from the 0.7.0 boost package
 
-Add this core button card to your dashboard. It shows the boost timer's state;
-tapping it starts or cancels the boost.
-
-```yaml
-type: button
-entity: timer.ambience_boost
-name: Boost before guests
-icon: mdi:rocket-launch
-show_state: true
-tap_action:
-  action: perform-action
-  perform_action: script.ambience_boost
-```
+1. Let any running package boost end or cancel it. Check that the diffuser is
+   back to its normal Scenting state, intensity and schedule.
+2. Remove `/config/packages/ambience-boost.yaml` and its dashboard button.
+3. Restart Home Assistant before using built-in Boost.
 
 ## Tips
 

@@ -79,7 +79,7 @@ def load_flow():
     selectors = module("homeassistant.helpers.selector", SelectSelector=SelectSelector,
                        SelectSelectorConfig=dict, SelectSelectorMode=types.SimpleNamespace(DROPDOWN="dropdown"),
                        NumberSelector=NumberSelector, NumberSelectorConfig=dict,
-                       NumberSelectorMode=types.SimpleNamespace(BOX="box"))
+                       NumberSelectorMode=types.SimpleNamespace(BOX="box", SLIDER="slider"))
     name = "ambience_forms_under_test"
     stubs = {
         "homeassistant": module("homeassistant"),
@@ -247,6 +247,83 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("experimental_schedule_writes", result["data"])
         self.assertEqual(result["data"]["refill_days"], 7)
         self.assertFalse(result["data"]["app_light_compatibility"])
+
+    async def test_settings_shows_boost_defaults(self):
+        self.flow.config_entry.options = {}
+        fields = {
+            "boost_minutes": (30, {"min": 5, "max": 240, "step": 5, "mode": "box", "unit_of_measurement": "min"}),
+            "boost_intensity": (5, {"min": 1, "max": 5, "step": 1, "mode": "slider"}),
+        }
+        result = await self.flow.async_step_settings()
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(result["step_id"], "settings")
+        self.assertEqual(result["errors"], {})
+        schema = {marker.schema: (marker, field_selector)
+                  for marker, field_selector in result["data_schema"].schema.items()}
+        for key, (default, config) in fields.items():
+            with self.subTest(field=key):
+                self.assertIn(key, schema)
+                marker, field_selector = schema[key]
+                self.assertIsInstance(marker, vol.Required)
+                self.assertEqual(marker.default(), default)
+                self.assertIsInstance(field_selector, self.module.selector.NumberSelector)
+                self.assertEqual(field_selector.config, config)
+
+        strings = (ROOT / "strings.json").read_bytes()
+        self.assertEqual(strings, (ROOT / "translations" / "en.json").read_bytes())
+        settings = json.loads(strings)["options"]["step"]["settings"]
+        self.assertEqual(settings["data"]["boost_minutes"], "Boost length (minutes)")
+        self.assertEqual(settings["data"]["boost_intensity"], "Boost level (1–5)")
+        self.assertTrue(settings["description"].endswith(". Boost settings apply to the next boost."))
+
+    async def test_settings_saves_boost_values_as_int(self):
+        options = {"kept_option": 42, "refill_notifications": True, "boost_minutes": 60, "boost_intensity": 4}
+        self.flow.config_entry.options = options.copy()
+        form = await self.flow.async_step_settings()
+        defaults = form["data_schema"]({})
+        self.assertEqual(defaults.get("boost_minutes"), 60)
+        self.assertEqual(defaults.get("boost_intensity"), 4)
+
+        for minutes, intensity in ((45.0, 3.0), (5.0, 1.0), (240.0, 5.0)):
+            with self.subTest(minutes=minutes, intensity=intensity):
+                result = await self.flow.async_step_settings({"boost_minutes": minutes, "boost_intensity": intensity})
+                self.assertEqual(result["type"], "create_entry")
+                self.assertEqual(result["data"]["boost_minutes"], int(minutes))
+                self.assertEqual(result["data"]["boost_intensity"], int(intensity))
+                self.assertIs(type(result["data"]["boost_minutes"]), int)
+                self.assertIs(type(result["data"]["boost_intensity"]), int)
+                self.assertEqual(result["data"]["kept_option"], 42)
+                self.assertIs(result["data"]["refill_notifications"], True)
+                self.assertEqual(self.flow.config_entry.options, options)
+
+    async def test_settings_rejects_bad_boost_values(self):
+        options = self.flow.config_entry.options.copy()
+        invalid_quantities = (float("nan"), float("inf"), True)
+        invalid_values = {
+            "boost_minutes": (4, 241, 47, 30.5, *invalid_quantities),
+            "boost_intensity": (0, 6, 3.5, *invalid_quantities),
+        }
+        with patch.object(self.flow, "async_create_entry", wraps=self.flow.async_create_entry) as create_entry:
+            for field, values in invalid_values.items():
+                for value in values:
+                    with self.subTest(field=field, value=value):
+                        result = await self.flow.async_step_settings({field: value})
+                        self.assertEqual(result["type"], "form")
+                        self.assertEqual(result["step_id"], "settings")
+                        self.assertEqual(result["errors"], {field: f"{field}_invalid"})
+                        self.assertEqual(self.flow.config_entry.options, options)
+            self.flow.config_entry.options = {**options, "boost_minutes": 47, "boost_intensity": True}
+            result = await self.flow.async_step_settings({})
+            self.assertEqual(result["type"], "form")
+            self.assertEqual(result["errors"], {
+                "boost_minutes": "boost_minutes_invalid",
+                "boost_intensity": "boost_intensity_invalid",
+            })
+            create_entry.assert_not_called()
+
+        errors = json.loads((ROOT / "strings.json").read_bytes())["options"]["error"]
+        self.assertEqual(errors["boost_minutes_invalid"], "Enter 5 to 240 minutes in steps of 5.")
+        self.assertEqual(errors["boost_intensity_invalid"], "Enter a whole level from 1 to 5.")
 
     async def test_app_light_compatibility_is_explicit_and_persisted(self):
         result = await self.flow.async_step_settings({"app_light_compatibility": True})

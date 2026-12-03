@@ -1,6 +1,6 @@
-# Targets integration 0.7.0 and Bubble Card. Status only: bottle changes, weighing
-# and settings live on the device (Settings → Devices & services → AromaTech
-# Ambience → Configure), not on the dashboard. No custom card or resource needed.
+# Targets integration 0.8.0 and Bubble Card. Bottle changes, weighing and settings
+# live on the device (Settings → Devices & services → AromaTech Ambience → Configure).
+# Boost uses standard Home Assistant entity rows.
 # Intensity uses the entity's 1–5 range; schedule writes require one whole-hour slot.
 # Replace EVERY replace_me entity ID. See README.md for an entity-ID checklist.
 # Add this vertical stack as ONE manual card; popup hashes must be unique per dashboard.
@@ -197,6 +197,10 @@ cards:
       name: Scenting
     - entity: number.replace_me_intensity
       name: Intensity
+    - entity: switch.replace_me_boost
+      name: Boost
+    - entity: sensor.replace_me_boost_ends
+      name: Boost ends
     - entity: switch.replace_me_sound
       name: Sound
   - type: tile

@@ -28,6 +28,7 @@ module("homeassistant.components", bluetooth=None)
 module("homeassistant.core", HomeAssistant=object, callback=lambda fn: fn)
 module("homeassistant.exceptions", HomeAssistantError=type("HomeAssistantError", (Exception,), {}))
 module("homeassistant.helpers")
+module("homeassistant.helpers.event", async_track_point_in_utc_time=None)
 
 
 class DataUpdateCoordinator:
@@ -52,6 +53,14 @@ coordinator_module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = coordinator_module
 spec.loader.exec_module(coordinator_module)
 coordinator_module.RETRY_BACKOFF = 0
+
+spec = importlib.util.spec_from_file_location("aromatech_ambience.boost", ROOT / "boost.py")
+boost_module = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, {
+    "homeassistant.components": types.SimpleNamespace(persistent_notification=None),
+    spec.name: boost_module,
+}):
+    spec.loader.exec_module(boost_module)
 
 
 def complete_state(slots):
@@ -581,6 +590,97 @@ class ScheduleReadbackTest(unittest.TestCase):
             asyncio.run(coordinator.async_set_schedule(slot=1, allow_append=True, enabled=False, day_bits=127,
                                                       start_hour=22, start_minute=0, end_hour=6, end_minute=0, intensity=2))
         self.assertEqual(coordinator.commands, [])
+
+
+class BoostReadbackTest(unittest.IsolatedAsyncioTestCase):
+    async def make_controller(self, *, ignore_power=False):
+        coordinator = fake_coordinator()
+        schedule = FIRST
+        power = False
+        traffic = []
+
+        async def exchange(frames=None, *, build=None, **_kwargs):
+            if build:
+                frames = build(coordinator.data)
+            body = b"".join(frame[2:] for frame in frames)
+            command = int.from_bytes(body[2:4], "big")
+            payload = body[7:]
+            nonlocal schedule, power
+            if command == protocol.CMD_TIME:
+                traffic.append(("readback", power, schedule))
+                report = protocol.State()
+                protocol._apply(report, protocol.CMD_POWER,
+                                bytes((1, int(power), 0, 1, 1)) + schedule.to_bytes())
+                protocol._apply(report, protocol.CMD_INTENSITY_PRESETS, bytes((1, 0, 5, 0, 20)))
+                return report
+            self.assertEqual(command, protocol.CMD_POWER)
+            coordinator.commands.append(frames)
+            traffic.append(("write", frames))
+            if len(payload) == 5:
+                requested = payload[1] == protocol.POWER_ON_ARG
+                if not ignore_power:
+                    power = requested
+                # The command reply can report on even when the next poll says off.
+                return protocol.State(power=requested, schedule_status="partial")
+            schedule, = protocol.parse_schedules(payload)
+            return protocol.State(power=power, schedule_status="partial")
+
+        async def refresh():
+            coordinator.data = await coordinator._async_update_data()
+            coordinator.last_update_success = True
+
+        coordinator._exchange = exchange
+        coordinator.async_refresh = refresh
+        coordinator.async_add_listener = Mock(return_value=Mock())
+        store = types.SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
+        for key, value in (
+            ("async_track_point_in_utc_time", Mock(return_value=Mock())),
+            ("persistent_notification", types.SimpleNamespace(async_create=Mock(), async_dismiss=Mock())),
+        ):
+            patcher = patch.object(boost_module, key, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        controller = boost_module.BoostController(
+            object(), coordinator, store, "real-coordinator", time_zone=timezone.utc,
+            now=lambda: datetime(2026, 12, 3, 18, 10, tzinfo=timezone.utc),
+        )
+        self.addAsyncCleanup(controller.async_close)
+        await controller.initialize()
+        controller.start_listening()
+        return controller, coordinator, store, traffic
+
+    async def test_boost_start_and_restore_through_real_coordinator(self):
+        controller, coordinator, store, traffic = await self.make_controller()
+        boosted = coordinator_module.replace(FIRST, intensity=5, end_hour=19)
+        await controller.async_start(30, 5)
+        self.assertEqual(coordinator.commands, [protocol.encode_schedules([boosted]), protocol.power(True)])
+        self.assertEqual(traffic[-1], ("readback", True, boosted))
+        self.assertTrue(controller.active)
+
+        await controller.async_stop()
+        self.assertEqual(coordinator.commands, [
+            protocol.encode_schedules([boosted]), protocol.power(True),
+            protocol.encode_schedules([FIRST]), protocol.power(False),
+        ])
+        self.assertEqual(traffic[-1], ("readback", False, FIRST))
+        self.assertFalse(coordinator.data.power)
+        self.assertEqual(coordinator.data.schedules, [FIRST])
+        self.assertFalse(controller.restore_pending)
+        store.async_save.assert_awaited_with({"version": 1, "boost": None})
+
+    async def test_boost_power_mismatch_detected_through_real_coordinator(self):
+        controller, coordinator, store, traffic = await self.make_controller(ignore_power=True)
+        boosted = coordinator_module.replace(FIRST, intensity=5, end_hour=19)
+        with self.assertRaisesRegex(Exception, "^Boost could not be applied: "):
+            await controller.async_start(30, 5)
+        self.assertEqual(coordinator.commands, [
+            protocol.encode_schedules([boosted]), protocol.power(True), protocol.encode_schedules([FIRST]),
+        ])
+        power_position = traffic.index(("write", protocol.power(True)))
+        self.assertEqual(traffic[power_position + 1], ("readback", False, boosted))
+        self.assertEqual(traffic[-1], ("readback", False, FIRST))
+        self.assertFalse(controller.active)
+        store.async_save.assert_awaited_with({"version": 1, "boost": None})
 
 
 class CoordinatorStorageTest(unittest.TestCase):

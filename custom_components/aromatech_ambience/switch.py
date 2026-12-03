@@ -9,7 +9,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import (
+    CONF_BOOST_INTENSITY,
+    CONF_BOOST_MINUTES,
+    DEFAULT_BOOST_INTENSITY,
+    DEFAULT_BOOST_MINUTES,
+    DOMAIN,
+)
 from .coordinator import AmbienceCoordinator
 from .entity import AmbienceEntity
 
@@ -36,6 +42,7 @@ async def async_setup_entry(
     coordinator: AmbienceCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[SwitchEntity] = [
         AmbiencePower(coordinator),
+        AmbienceBoost(coordinator),
         AmbienceSound(coordinator),
         AmbienceAlwaysOn(coordinator),
         AmbienceScheduleEnabled(coordinator),
@@ -75,6 +82,39 @@ class AmbiencePower(AmbienceEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_power(False)
+
+
+class AmbienceBoost(AmbienceEntity, SwitchEntity):
+    """Start and stop a timed boost."""
+
+    _attr_name = "Boost"
+    _attr_icon = "mdi:rocket-launch"
+
+    def __init__(self, coordinator: AmbienceCoordinator) -> None:
+        super().__init__(coordinator, "boost")
+
+    @property
+    def available(self) -> bool:
+        boost = self.coordinator.boost
+        return super().available or boost.active or boost.restore_pending
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.boost.active
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return self.coordinator.boost.attributes()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        options = self.coordinator.options
+        await self.coordinator.boost.async_start(
+            options.get(CONF_BOOST_MINUTES, DEFAULT_BOOST_MINUTES),
+            options.get(CONF_BOOST_INTENSITY, DEFAULT_BOOST_INTENSITY),
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.boost.async_stop()
 
 
 class AmbienceSound(AmbienceEntity, SwitchEntity):

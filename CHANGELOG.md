@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0
+
+- Add a built-in Boost switch and Boost ends timestamp sensor for each
+  diffuser. Set the next boost's length and level in Configure → Settings.
+  Defaults are 30 minutes and level 5.
+- Turn Scenting on when needed and widen a same-day schedule window up to
+  23:00. Restore the saved Scenting state, intensity and schedule hours when
+  the boost ends or is stopped early, subject to the supported schedule shape.
+- Save the restore point across Home Assistant restarts. If retries cannot
+  confirm the restored device settings, show a persistent notification with
+  the saved and reported settings and retry after successful Bluetooth connections.
+- Add the Boost entities to the Bubble dashboard example and retire the
+  0.7.0 boost package. See the [migration steps](examples/README.md#migrating-from-the-070-boost-package).
+
 ## 0.7.0
 
 - Simplify Configure to four entries: New or refilled bottle, Weigh bottle,

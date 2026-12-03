@@ -8,6 +8,10 @@ because the two protocols share no service, characteristic or framing.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
+
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
@@ -15,9 +19,13 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
+from .boost import BoostController
 from .const import CONF_SCAN_INTERVAL, DOMAIN, SCAN_INTERVAL_SECONDS
 from .coordinator import AmbienceCoordinator
+from .inventory_store import InventoryStore
 from .services import async_setup_services
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -50,33 +58,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await coordinator.async_initialize_storage(entry.entry_id)
     await coordinator.async_initialize_schedule_mode(entry.entry_id)
-    # Deliberately NOT async_config_entry_first_refresh. That raises
-    # ConfigEntryNotReady when the first connect fails, which takes the whole
-    # integration down - and this device is documented as advertising
-    # intermittently, so a miss at boot is expected rather than exceptional.
-    # On a cold start the ESPHome proxies are coming up at the same moment, so
-    # the first attempt is the one most likely to miss.
-    #
-    # async_refresh does not raise. Setup succeeds, the entities exist, and
-    # CoordinatorEntity reports them unavailable until the first successful
-    # poll fills them in - honest about the state instead of pretending the
-    # integration is not installed. Recovery costs one scan interval.
-    await coordinator.async_refresh()
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    boost = coordinator.boost = BoostController(
+        hass, coordinator, InventoryStore(hass, entry.entry_id, suffix="boost"),
+        entry.entry_id, time_zone=zone,
+    )
     try:
+        await boost.initialize()
+        # Deliberately NOT async_config_entry_first_refresh. That raises
+        # ConfigEntryNotReady when the first connect fails, which takes the whole
+        # integration down - and this device is documented as advertising
+        # intermittently, so a miss at boot is expected rather than exceptional.
+        # On a cold start the ESPHome proxies are coming up at the same moment, so
+        # the first attempt is the one most likely to miss.
+        #
+        # async_refresh does not raise on a failed connection. Setup succeeds,
+        # and CoordinatorEntity reports the entities unavailable until the first
+        # successful poll fills them in. Recovery costs one scan interval.
+        await coordinator.async_refresh()
+
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         coordinator.async_start_timers()
-    except Exception:
-        await coordinator.async_close()
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        boost.start_listening()
+        entry.async_on_unload(entry.add_update_listener(_async_reload))
+    except (Exception, asyncio.CancelledError):
+        try:
+            await _async_close_coordinator(coordinator)
+        except Exception:
+            _LOGGER.exception("Failed to close AromaTech Ambience after setup failed")
+        finally:
+            entries = hass.data.get(DOMAIN, {})
+            if entries.get(entry.entry_id) is coordinator:
+                entries.pop(entry.entry_id)
         raise
-    entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Apply alert preferences live; only BLE settings require a reload."""
+    """Apply settings live unless the scan interval changes."""
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if coordinator is None:
         return
@@ -89,11 +108,33 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await coordinator.async_apply_inventory_options(dict(entry.options))
 
 
+async def _async_close_coordinator(coordinator: AmbienceCoordinator) -> None:
+    async def close() -> None:
+        try:
+            await coordinator.boost.async_close()
+        finally:
+            await coordinator.async_close()
+
+    close_task = asyncio.create_task(close())
+    try:
+        await asyncio.shield(close_task)
+    except asyncio.CancelledError as cancellation:
+        # Wait for pending Boost work even if the caller cancels teardown again.
+        while not close_task.done():
+            try:
+                await asyncio.wait({close_task})
+            except asyncio.CancelledError:
+                continue
+        if not close_task.cancelled():
+            raise cancellation from close_task.exception()
+        raise
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         coordinator = hass.data[DOMAIN].pop(entry.entry_id)
-        await coordinator.async_close()
+        await _async_close_coordinator(coordinator)
     return unloaded
 
 
@@ -101,9 +142,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from homeassistant.helpers.storage import Store
 
     await Store(hass, 1, f"aromatech_ambience.{entry.entry_id}").async_remove()
-    from .inventory_store import InventoryStore
-    from homeassistant.components import persistent_notification
-
     await InventoryStore(hass, entry.entry_id).async_remove()
     await InventoryStore(hass, entry.entry_id, suffix="schedule_mode").async_remove()
+    await InventoryStore(hass, entry.entry_id, suffix="boost").async_remove()
     persistent_notification.async_dismiss(hass, f"aromatech_ambience_refill_{entry.entry_id}")
+    persistent_notification.async_dismiss(hass, f"aromatech_ambience_boost_{entry.entry_id}")

@@ -29,7 +29,7 @@ class Entity:
 
     @property
     def available(self):
-        return True
+        return self.coordinator.last_update_success
 
 
 class ManagerView(types.SimpleNamespace):
@@ -43,11 +43,10 @@ class EntityTests(unittest.TestCase):
         package = "ambience_entity_test"
         modules = {
             package: mod(package, __path__=[str(ROOT)]),
-            f"{package}.const": mod("const", DOMAIN="aromatech_ambience"),
             f"{package}.coordinator": mod("coordinator", AmbienceCoordinator=object),
             f"{package}.entity": mod("entity", AmbienceEntity=Entity),
             "homeassistant.components.sensor": mod("sensor", SensorEntity=type("Sensor", (), {}),
-                SensorDeviceClass=types.SimpleNamespace(DURATION="duration", WEIGHT="weight"),
+                SensorDeviceClass=types.SimpleNamespace(DURATION="duration", WEIGHT="weight", TIMESTAMP="timestamp"),
                 SensorStateClass=types.SimpleNamespace(TOTAL_INCREASING="total_increasing", MEASUREMENT="measurement")),
             "homeassistant.components.time": mod("time", TimeEntity=type("Time", (), {})),
             "homeassistant.components.number": mod("number", NumberEntity=type("Number", (), {}),
@@ -64,7 +63,7 @@ class EntityTests(unittest.TestCase):
         self.registry = patch.dict(sys.modules, modules)
         self.registry.start()
         self.addCleanup(self.registry.stop)
-        for name in ("protocol", "inventory", "sensor", "time", "switch", "button", "number"):
+        for name in ("const", "protocol", "inventory", "sensor", "time", "switch", "button", "number"):
             spec = importlib.util.spec_from_file_location(f"{package}.{name}", ROOT / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = loaded
@@ -75,7 +74,15 @@ class EntityTests(unittest.TestCase):
         async def save(**kwargs):
             self.calls.append(kwargs)
 
-        self.coordinator = types.SimpleNamespace(data=self.protocol.State(), async_set_schedule=save)
+        self.boost = types.SimpleNamespace(
+            active=False, ends_at=None, restore_pending=False,
+            attributes=lambda: {"ends_at": None, "restore_pending": False, "restore": None, "error": None},
+            async_start=AsyncMock(), async_stop=AsyncMock(),
+        )
+        self.coordinator = types.SimpleNamespace(
+            address="test-address", data=self.protocol.State(), last_update_success=True,
+            async_set_schedule=save, async_set_power=AsyncMock(), boost=self.boost, options={},
+        )
 
     def test_intensity_slider_exposes_five_and_sends_only_intensity(self):
         entity = self.number.AmbienceIntensity(self.coordinator)
@@ -121,7 +128,7 @@ class EntityTests(unittest.TestCase):
         async def preset(enabled):
             calls.append(enabled)
         coordinator = types.SimpleNamespace(
-            experimental_schedule_writes=False, always_on=False,
+            experimental_schedule_writes=False, always_on=False, last_update_success=True,
             always_on_attributes={"experimental_enabled": False, "restore_available": False},
             async_set_always_on=preset)
         switch = self.switch.AmbienceAlwaysOn(coordinator)
@@ -131,6 +138,97 @@ class EntityTests(unittest.TestCase):
         asyncio.run(switch.async_turn_on())
         asyncio.run(switch.async_turn_off())
         self.assertEqual(calls, [True, False])
+
+    def test_boost_switch_state_and_attributes(self):
+        added = []
+        hass = types.SimpleNamespace(data={self.const.DOMAIN: {"entry1": self.coordinator}})
+        entry = types.SimpleNamespace(entry_id="entry1")
+        asyncio.run(self.switch.async_setup_entry(hass, entry, added.extend))
+        matches = [entity for entity in added if entity.unique_id == "test-address_boost"]
+        self.assertEqual(len(matches), 1)
+        switch = matches[0]
+        self.assertIsInstance(switch, self.switch.AmbienceBoost)
+        self.assertEqual(switch._attr_name, "Boost")
+        self.assertEqual(switch._attr_icon, "mdi:rocket-launch")
+        self.assertFalse(switch.is_on)
+        self.assertEqual(switch.extra_state_attributes, self.boost.attributes())
+        self.boost.active = True
+        attributes = {
+            "ends_at": "2026-12-03T18:30:00+00:00", "restore_pending": False,
+            "restore": {"power": False, "intensity": 2, "start_hour": 8, "end_hour": 20}, "error": None,
+        }
+        self.boost.attributes = lambda: attributes
+        self.assertTrue(switch.is_on)
+        self.assertEqual(switch.extra_state_attributes, attributes)
+        self.boost.active = False
+        self.assertFalse(switch.is_on)
+
+    def test_boost_switch_turn_on_uses_settings_defaults(self):
+        switch = self.switch.AmbienceBoost(self.coordinator)
+        asyncio.run(switch.async_turn_on())
+        self.boost.async_start.assert_awaited_once_with(30, 5)
+        self.assertFalse(switch.is_on)
+
+        self.boost.async_start.reset_mock()
+        self.coordinator.options = {"boost_minutes": 45, "boost_intensity": 3}
+        asyncio.run(switch.async_turn_on())
+        self.boost.async_start.assert_awaited_once_with(45, 3)
+        self.assertEqual(self.calls, [])
+        self.coordinator.async_set_power.assert_not_called()
+
+    def test_boost_switch_turn_off_stops(self):
+        switch = self.switch.AmbienceBoost(self.coordinator)
+        self.boost.active = True
+        asyncio.run(switch.async_turn_off())
+        self.boost.async_stop.assert_awaited_once_with()
+        self.assertTrue(switch.is_on)
+        self.assertEqual(self.calls, [])
+        self.coordinator.async_set_power.assert_not_called()
+
+    def test_boost_switch_available_while_restore_pending_offline(self):
+        switch = self.switch.AmbienceBoost(self.coordinator)
+        self.assertTrue(switch.available)
+        self.coordinator.last_update_success = False
+        self.assertFalse(switch.available)
+        self.boost.active = True
+        self.assertTrue(switch.available)
+        self.boost.active = False
+        self.boost.restore_pending = True
+        self.assertTrue(switch.available)
+        self.assertFalse(switch.is_on)
+
+    def test_boost_ends_sensor(self):
+        added = []
+        hass = types.SimpleNamespace(data={self.const.DOMAIN: {"entry1": self.coordinator}})
+        entry = types.SimpleNamespace(entry_id="entry1")
+        asyncio.run(self.sensor.async_setup_entry(hass, entry, added.extend))
+        matches = [entity for entity in added if entity.unique_id == "test-address_boost_ends"]
+        self.assertEqual(len(matches), 1)
+        sensor = matches[0]
+        self.assertIsInstance(sensor, self.sensor.AmbienceBoostEnds)
+        self.assertEqual(sensor._attr_name, "Boost ends")
+        self.assertEqual(sensor._attr_device_class, self.sensor.SensorDeviceClass.TIMESTAMP)
+        self.assertIsNone(sensor.native_value)
+        self.boost.active = True
+        self.boost.ends_at = datetime(2026, 12, 3, 18, 30, tzinfo=timezone.utc)
+        self.assertEqual(sensor.native_value, self.boost.ends_at)
+        self.boost.active = False
+        self.boost.restore_pending = True
+        self.assertIsNone(sensor.native_value)
+
+    def test_boost_ends_sensor_icon_and_offline_availability(self):
+        # Operator, 2026-12-02: same rocket icon as the switch, and the end time
+        # stays visible offline while a boost runs or a restore is pending.
+        sensor = self.sensor.AmbienceBoostEnds(self.coordinator)
+        self.assertEqual(sensor._attr_icon, "mdi:rocket-launch")
+        self.assertTrue(sensor.available)
+        self.coordinator.last_update_success = False
+        self.assertFalse(sensor.available)
+        self.boost.active = True
+        self.assertTrue(sensor.available)
+        self.boost.active = False
+        self.boost.restore_pending = True
+        self.assertTrue(sensor.available)
 
     def test_timed_controls_unavailable_only_while_always_on(self):
         self.coordinator.always_on = True
@@ -185,8 +283,7 @@ class EntityTests(unittest.TestCase):
         strings = json.loads((ROOT / "strings.json").read_text())
         self.assertEqual(strings["entity"]["button"]["acknowledge_refill"]["name"], "Acknowledge refill alert")
         coordinator.last_update_success = False
-        with patch.object(Entity, "available", property(lambda entity: entity.coordinator.last_update_success)):
-            self.assertTrue(added[0].available)
+        self.assertTrue(added[0].available)
         asyncio.run(added[0].async_press())
         coordinator.async_acknowledge_refill.assert_awaited_once_with()
 

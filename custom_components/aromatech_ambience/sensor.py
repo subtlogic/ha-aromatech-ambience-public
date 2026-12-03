@@ -1,6 +1,8 @@
 """Status, usage estimates and optional diagnostic sensors for AromaTech Ambience."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -17,6 +19,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator: AmbienceCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([
+        AmbienceBoostEnds(coordinator),
         AmbienceSchedule(coordinator),
         AmbienceTiming(coordinator, "spray", 0),
         AmbienceTiming(coordinator, "pause", 1),
@@ -24,6 +27,28 @@ async def async_setup_entry(
         *[AmbienceBottle(coordinator, key) for key in BOTTLE_SENSORS],
         *[AmbienceBluetooth(coordinator, key) for key in HEALTH_SENSORS],
     ])
+
+
+class AmbienceBoostEnds(AmbienceEntity, SensorEntity):
+    """End time of the active boost."""
+
+    _attr_name = "Boost ends"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:rocket-launch"
+
+    def __init__(self, coordinator: AmbienceCoordinator) -> None:
+        super().__init__(coordinator, "boost_ends")
+
+    @property
+    def available(self) -> bool:
+        # The end time is kept by Home Assistant, not read from the diffuser.
+        boost = self.coordinator.boost
+        return super().available or boost.active or boost.restore_pending
+
+    @property
+    def native_value(self) -> datetime | None:
+        boost = self.coordinator.boost
+        return boost.ends_at if boost.active else None
 
 
 class AmbienceSchedule(AmbienceEntity, SensorEntity):

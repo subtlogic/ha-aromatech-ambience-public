@@ -99,9 +99,11 @@
           "refill_days": "Refill-soon threshold (days)",
           "low_oil_g": "Low-oil threshold (g)",
           "depleted_oil_g": "Estimated-depleted threshold (g)",
-          "app_light_compatibility": "AromaTech app light compatibility"
+          "app_light_compatibility": "AromaTech app light compatibility",
+          "boost_minutes": "Boost length (minutes)",
+          "boost_intensity": "Boost level (1–5)"
         },
-        "description": "Choose how often to poll the diffuser. Each poll briefly occupies a Bluetooth connection. App light compatibility defaults off. When enabled, light commands replace brightness or RGB channel value 14 with 15 to work around the app showing Off. Repairing stored colour may briefly select Custom before returning to the requested preset. Enabling this option alone does not change the light. Forecasts assume the recurring weekly schedule continues. Notifications default off and never stop the diffuser. Low-oil threshold must be greater than the depleted threshold."
+        "description": "Choose how often to poll the diffuser. Each poll briefly occupies a Bluetooth connection. App light compatibility defaults off. When enabled, light commands replace brightness or RGB channel value 14 with 15 to work around the app showing Off. Repairing stored colour may briefly select Custom before returning to the requested preset. Enabling this option alone does not change the light. Forecasts assume the recurring weekly schedule continues. Notifications default off and never stop the diffuser. Low-oil threshold must be greater than the depleted threshold. Boost settings apply to the next boost."
       },
       "edit_scent": {
         "title": "Edit scent",
@@ -217,6 +219,8 @@
     },
     "error": {
       "threshold_order": "Low-oil threshold must be greater than the depleted threshold.",
+      "boost_minutes_invalid": "Enter 5 to 240 minutes in steps of 5.",
+      "boost_intensity_invalid": "Enter a whole level from 1 to 5.",
       "invalid_input": "Check the selected item and entered values.",
       "confirmation_required": "Confirm permanent deletion to continue.",
       "one_weight": "Enter either gross weight or oil mass, not both.",

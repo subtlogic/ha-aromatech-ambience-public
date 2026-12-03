@@ -95,6 +95,14 @@ class TestInventoryStore(unittest.IsolatedAsyncioTestCase):
         await mode.async_remove()
         self.assertIsNotNone(await self.store.async_load())
 
+    async def test_boost_uses_isolated_checked_key(self):
+        boost_store = type(self.store)(self.hass, "e", suffix="boost")
+        self.assertEqual(boost_store.key, "aromatech_ambience.e.boost")
+
+    async def test_unknown_suffix_is_rejected(self):
+        with self.assertRaises(ValueError):
+            type(self.store)(self.hass, "e", suffix="unknown")
+
     async def test_swallowed_failure_ignores_pending_cache(self):
         await self.store.async_save({'grams': 20})
         self.raw.swallow = True

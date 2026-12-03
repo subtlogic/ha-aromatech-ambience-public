@@ -42,6 +42,8 @@ Firmware discovery and OTA are not included.
 
 <img src="https://raw.githubusercontent.com/subtlogic/ha-aromatech-ambience-public/main/examples/images/dashboard-popup.png" alt="AromaTech Ambience Bubble popup with installed bottle, oil and days remaining, refill status and connection health" width="320">
 
+The screenshot shows the 0.7.0 popup.
+
 ## Why a separate integration
 
 The community
@@ -61,6 +63,8 @@ Oil balance, days, scent/bottle, refill status and connection health stay enable
 | Entity | Type | Notes |
 |--------|------|-------|
 | Scenting | switch | Master on/off: whether the diffuser scents at all |
+| Boost | switch | Start a timed boost or end it early |
+| Boost ends | sensor | Planned end time while Boost is active |
 | Light | light | RGB colour, brightness, effects Warm / Cool / Flow / Off |
 | Sound | switch | The unit's audible feedback |
 | Intensity | number | 1–5, edits schedule slot 1 |
@@ -87,10 +91,9 @@ Schedule edits are confirmed against a fresh report from the device and retried
 up to three times. If the device still holds the old value, the action fails
 with an error rather than reporting success.
 
-See [examples](examples/README.md) for the dashboard card above, the device
-page, and ready-to-paste automation ideas. The
-[Bubble dashboard](examples/README.md#bubble-dashboard) shows bottle status;
-bottle changes and weighing live on the device's **Configure** menu.
+The Bubble dashboard shows bottle status and includes the Boost controls.
+Bottle changes and weighing live on the device's **Configure** menu. See
+[examples](examples/README.md) for dashboard YAML and automation ideas.
 
 ## Installation
 
@@ -145,7 +148,7 @@ Open the integration's **Configure** options menu for four choices:
   then choose whether to accept a suggested consumption rate.
 - **Manage scents & bottles**: edit names, tare or scent defaults, archive or
   restore bottles, and confirm permanent deletions.
-- **Settings**: adjust heartbeat, light compatibility and refill notifications.
+- **Settings**: adjust heartbeat, light compatibility, refill notifications and Boost.
 
 Inventory changes preserve your settings without reloading the integration.
 Names plus ID suffixes distinguish similarly named items. The device page also
@@ -183,6 +186,49 @@ Low-oil threshold must exceed the depleted threshold. Forecast settings apply
 without a reload; changing heartbeat settings reloads the entry.
 Alerts never turn scenting off automatically.
 
+### Boost
+
+Turn **Boost** on to apply the boost level, even if **Scenting** is off.
+Boost turns Scenting on when needed. Turn Boost off to end it early. At the
+end, the integration restores the saved intensity, schedule hours and
+Scenting state, including turning Scenting back off if it was off before.
+
+In **Configure → Settings**, set **Boost length (minutes)** to 5–240 minutes
+in steps of 5 (default 30) and **Boost level (1–5)** to a whole level
+(default 5). Changes apply to the next boost.
+
+Starting Boost requires a fresh, complete report of one timed slot with
+different whole-hour start and end times. Boost widens a same-day window when
+needed, in whole hours, with the daily end time capped at 23:00 even if the
+boost lasts past midnight. For a same-day window, starts at or after 23:00 in
+Home Assistant's local time are refused. Existing overnight windows keep
+their hours. **Schedule enabled** and weekdays stay as configured, so the
+diffuser stays silent on unscheduled days or when its schedule is disabled.
+
+Manual changes to Scenting, intensity and supported schedule hours are
+overwritten at the end. A change to minute-level times or multiple slots
+blocks automatic restoration of intensity and hours. If the hours changed and
+either the saved or current window runs overnight, the hours stay pending.
+Boost can still restore the level on a single whole-hour slot. Scenting
+restoration proceeds independently.
+
+Home Assistant saves the restore point before applying Boost. A running boost
+keeps its end time across restarts. If it expires during downtime, restoration
+starts on the first successful poll. If retries cannot confirm the restored
+device settings, a persistent notification shows the saved and reported settings.
+Home Assistant retries after successful Bluetooth connections. To retry a pending
+restore immediately, call `switch.turn_off` on Boost. If a manual schedule edit
+blocks recovery, restore the saved schedule in the AromaTech app.
+
+Both Boost entities stay available during a boost or pending restoration,
+even while Bluetooth is offline. **Boost ends** uses a rocket icon and
+shows the planned end time while the boost is active. Its timestamp clears
+when restoration starts.
+
+If you used the 0.7.0 boost package, follow the
+[migration steps](examples/README.md#migrating-from-the-070-boost-package)
+before starting a built-in boost.
+
 ### Schedule actions
 
 Actions target a loaded integration using `config_entry_id`:
@@ -210,9 +256,8 @@ Backups are preserved and do not block supported edits after manual recovery.
 The updated example has no Always on or restore buttons; replace previously
 installed example YAML separately.
 
-This update does not change the device's stored schedule, master scenting state,
-bottle inventory or estimator history. Automations calling removed write operations
-will receive errors. Reading schedules configured by the vendor app still works.
+Automations calling the retired write operations receive errors. The integration
+can still read schedules configured in the AromaTech app.
 
 ### Usage estimates and weighing
 
@@ -302,10 +347,10 @@ the file before sharing it. It includes the last 24 Bluetooth frames sent and re
 usually what it takes to tell an ignored write from one that was never sent.
 The device address is redacted.
 
-Device controls show as unavailable until the first successful poll. Restored
-usage totals remain readable and the refill-alert acknowledgement button remains
-usable while Bluetooth is unavailable. A miss at boot is normal; the integration
-retries on the next heartbeat.
+Controls that need live device data show as unavailable until the first successful
+poll. Restored usage totals remain readable and the refill-alert acknowledgement
+button remains usable while Bluetooth is unavailable. A miss at boot is normal;
+the integration retries on the next heartbeat.
 
 ## Limitations
 

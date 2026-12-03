@@ -19,7 +19,7 @@ class InventoryStore:
 
     def __init__(self, hass, entry_id: str, *, suffix: str = "inventory") -> None:
         self._hass = hass
-        if suffix not in ("inventory", "schedule_mode"):
+        if suffix not in ("inventory", "schedule_mode", "boost"):
             raise ValueError("Unsupported AromaTech storage kind")
         self.key = f"aromatech_ambience.{entry_id}.{suffix}"
         self._path = Path(hass.config.path(".storage", self.key))

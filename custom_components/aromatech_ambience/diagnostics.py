@@ -29,6 +29,7 @@ async def async_get_config_entry_diagnostics(
             "options": dict(entry.options),
         },
         "last_update_success": coordinator.last_update_success,
+        "boost": coordinator.boost.diagnostics(),
         "inventory": None if coordinator.inventory_manager is None else {
             "scent_count": len(coordinator.inventory.scents),
             "bottle_count": len(coordinator.inventory.bottles),
