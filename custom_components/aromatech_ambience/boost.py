@@ -18,6 +18,16 @@ RESTORE_ATTEMPTS = 3
 RESTORE_RETRY_SECONDS = 20
 
 _SCHEDULE_REQUIRED = "Boost needs a whole-hour timed schedule; set one in the AromaTech app."
+_SCHEDULE_UNREAD = "Boost could not read the full schedule from the device; try again."
+_SCHEDULE_COUNT = (
+    "Boost works only with exactly one schedule; this device has {count}. "
+    "Keep a single whole-hour timed schedule in the AromaTech app."
+)
+_SCHEDULE_MINUTES = "Boost needs whole-hour start and end times; set them in the AromaTech app."
+_SCHEDULE_EQUAL = (
+    "Boost needs a timed schedule with different start and end hours; "
+    "set one in the AromaTech app."
+)
 _SCHEDULE_FIELDS = ("intensity", "start_hour", "end_hour")
 
 # datetime.fromisoformat accepts arbitrary date separators and normalizes offsets.
@@ -181,11 +191,11 @@ class BoostController:
                 return
             if self._unreadable:
                 raise HomeAssistantError(self.error)
-            current = self._read_point(await self._refresh())
+            current, refusal = self._check_point(await self._refresh())
             if self._closed:
                 return
             if current is None:
-                raise HomeAssistantError(_SCHEDULE_REQUIRED)
+                raise HomeAssistantError(refusal)
 
             now = self._now().astimezone(timezone.utc)
             local_now = now.astimezone(self._time_zone)
@@ -215,7 +225,11 @@ class BoostController:
                 if changes and not self._closed:
                     await self._coordinator.async_set_schedule(**changes)
                 if not current.power and not self._closed:
-                    await self._coordinator.async_set_power(True)
+                    # A schedule write whose window covers now can start Scenting
+                    # by itself; a power command sent then turned it back off.
+                    latest = self._coordinator.data
+                    if latest is None or latest.power is not True:
+                        await self._coordinator.async_set_power(True)
                     if not self._closed:
                         confirmed = await self._refresh()
                         if confirmed is None or confirmed.power is not True:
@@ -272,17 +286,31 @@ class BoostController:
         return self._coordinator.data if self._coordinator.last_update_success else None
 
     @staticmethod
-    def _read_point(state: protocol.State | None) -> RestorePoint | None:
-        if state is None or state.schedule_status != "complete" or state.schedules is None:
-            return None
+    def _check_point(state: protocol.State | None) -> tuple[RestorePoint | None, str | None]:
+        """Return the restore point, or why Boost cannot use this schedule."""
+        if (state is None or state.schedule_status != "complete"
+                or state.schedules is None or state.power is None):
+            return None, _SCHEDULE_UNREAD
+        slots = state.schedules
+        if len(slots) != 1:
+            return None, _SCHEDULE_COUNT.format(count=len(slots)) if slots else _SCHEDULE_REQUIRED
+        slot = slots[0]
+        if slot.start_minute or slot.end_minute:
+            return None, _SCHEDULE_MINUTES
+        if slot.start_hour == slot.end_hour:
+            return None, _SCHEDULE_EQUAL
         try:
-            protocol.validate_schedule_write(state.schedules)
+            protocol.validate_schedule_write(slots)
             return RestorePoint.from_dict({
                 "power": state.power,
                 **{key: getattr(state, key) for key in _SCHEDULE_FIELDS},
-            })
+            }), None
         except (TypeError, ValueError):
-            return None
+            return None, _SCHEDULE_REQUIRED
+
+    @classmethod
+    def _read_point(cls, state: protocol.State | None) -> RestorePoint | None:
+        return cls._check_point(state)[0]
 
     async def _save(
         self,

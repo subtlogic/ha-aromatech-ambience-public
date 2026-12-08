@@ -138,6 +138,12 @@ class TestBoost(unittest.TestCase):
 
 
 SCHEDULE_REQUIRED = "Boost needs a whole-hour timed schedule; set one in the AromaTech app."
+SCHEDULE_UNREAD = "Boost could not read the full schedule from the device; try again."
+SCHEDULE_COUNT = ("Boost works only with exactly one schedule; this device has {count}. "
+                  "Keep a single whole-hour timed schedule in the AromaTech app.")
+SCHEDULE_MINUTES = "Boost needs whole-hour start and end times; set them in the AromaTech app."
+SCHEDULE_EQUAL = ("Boost needs a timed schedule with different start and end hours; "
+                  "set one in the AromaTech app.")
 TOO_LATE = "Boost cannot start after 23:00: the schedule window cannot extend past 23:00."
 NOTIFICATION_ID = "aromatech_ambience_boost_test-entry"
 BEFORE = boost.RestorePoint(False, 2, 8, 20)
@@ -312,11 +318,15 @@ class BoostControllerTest(unittest.IsolatedAsyncioTestCase):
     async def test_start_refuses_unwritable_schedule_and_after_23(self):
         controller = await self.make_controller()
         original = self.coordinator.data
+        slot = original.schedules[0]
         for state, hour, message in (
-            (replace(original, schedule_status="partial"), 12, SCHEDULE_REQUIRED),
-            (replace(original, schedules=[replace(original.schedules[0], start_minute=30)]),
-             12, SCHEDULE_REQUIRED),
-            (replace(original, power=None), 12, SCHEDULE_REQUIRED),
+            (replace(original, schedule_status="partial"), 12, SCHEDULE_UNREAD),
+            (replace(original, schedules=[replace(slot, start_minute=30)]), 12, SCHEDULE_MINUTES),
+            (replace(original, schedules=[replace(slot, end_hour=8)]), 12, SCHEDULE_EQUAL),
+            (replace(original, schedules=[slot, replace(slot, start_hour=21, end_hour=22)]),
+             12, SCHEDULE_COUNT.format(count=2)),
+            (replace(original, schedules=[]), 12, SCHEDULE_REQUIRED),
+            (replace(original, power=None), 12, SCHEDULE_UNREAD),
             (original, 23, TOO_LATE),
         ):
             with self.subTest(state=state, hour=hour):
@@ -333,7 +343,7 @@ class BoostControllerTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.before_refresh = failed_refresh
         with self.assertRaises(Exception) as raised:
             await controller.async_start(30, 5)
-        self.assertEqual(str(raised.exception), SCHEDULE_REQUIRED)
+        self.assertEqual(str(raised.exception), SCHEDULE_UNREAD)
         self.assertEqual(self.coordinator.writes.mock_calls, [])
         self.assertEqual(self.store.saves, [])
 
@@ -591,6 +601,26 @@ class BoostControllerTest(unittest.IsolatedAsyncioTestCase):
             await controller.async_start(30, 5)
         self.assertEqual(self.coordinator.writes.mock_calls,
                          [call.schedule(intensity=5), call.power(True), call.schedule(intensity=2)])
+        self.assertFalse(self.coordinator.data.power)
+        self.assert_cleared(controller)
+
+    async def test_schedule_write_that_starts_scenting_skips_power_command(self):
+        # Seen live: with the widened window covering now, the schedule write
+        # started Scenting and a following power command turned it back off.
+        controller = await self.make_controller()
+
+        async def starts_scenting():
+            self.coordinator.data = replace(self.coordinator.data, power=True)
+
+        self.coordinator.before_schedule = starts_scenting
+        await controller.async_start(30, 5)
+        self.assertTrue(controller.active)
+        self.assertTrue(self.coordinator.data.power)
+        self.assertEqual(self.coordinator.writes.mock_calls, [call.schedule(intensity=5)])
+
+        await controller.async_stop()
+        self.assertEqual(self.coordinator.writes.mock_calls,
+                         [call.schedule(intensity=5), call.schedule(intensity=2), call.power(False)])
         self.assertFalse(self.coordinator.data.power)
         self.assert_cleared(controller)
 

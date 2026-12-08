@@ -195,8 +195,10 @@ In **Configure → Settings**, set **Boost length (minutes)** to 5–240 minutes
 in steps of 5 (default 30) and **Boost level (1–5)** to a whole level
 (default 5). Changes apply to the next boost.
 
-Starting Boost requires a fresh, complete report of one timed slot with
-different whole-hour start and end times. Boost widens a same-day window when
+Starting Boost requires exactly one schedule in the AromaTech app: a timed
+slot with different whole-hour start and end times. If the diffuser has two or
+more schedules, delete the extras first; Boost cannot yet edit one schedule
+among several. The error message names what is missing. Boost widens a same-day window when
 needed, in whole hours, with the daily end time capped at 23:00 even if the
 boost lasts past midnight. For a same-day window, starts at or after 23:00 in
 Home Assistant's local time are refused. Existing overnight windows keep

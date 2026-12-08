@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1
+
+- Fix Boost failing with "Device did not confirm scenting on" when Scenting
+  was off. Widening the schedule to cover the boost can start Scenting by
+  itself; Boost then sent a Scenting-on command that turned it back off.
+  Boost now sends that command only if the diffuser still reports Scenting off.
+- Explain why Boost cannot start: more than one schedule (with the count),
+  minute-level times, equal start and end hours, or a schedule not fully
+  read yet. Boost still needs exactly one whole-hour timed schedule.
+
 ## 0.8.0
 
 - Add a built-in Boost switch and Boost ends timestamp sensor for each
